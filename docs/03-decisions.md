@@ -55,22 +55,24 @@ the values file from the app repo through a `ref: values` source.
 
 ### D5. Rootless, daemonless builds (Rodrigo): BuildKit rootless in job pods
 
-No Docker daemon and no privileged pod.
+No Docker daemon and no privileged pod. Built and working.
 
-- Runner mode: job pods (`kubernetes://`) first, host mode as fallback. Job pods are
-  the more valuable result because they isolate jobs and are the OpenShift-shaped
-  model, but they are newer and less proven, so phase 0 decides.
-- Builder: rootless BuildKit with `--oci-worker-no-process-sandbox`. It needs no
-  privilege, but may need the pod's seccomp profile relaxed; phase 0 records exactly
-  what security context it needed.
+- **Runner mode: a pod per job.** It isolates jobs and is the OpenShift-shaped model.
+  Host mode was the fallback and was not needed.
+- **Builder: rootless BuildKit** with `--oci-worker-no-process-sandbox`. The job pod
+  runs as uid 1000 with `seccompProfile: Unconfined`; nothing else was needed.
+- **Own namespace `ci`** for the runner and job pods, so the runner's rights over pods
+  and secrets do not reach `services`.
+- **No marketplace actions.** Docker-based actions cannot run in job pods, and shell
+  steps remove the dependency on github.com and on Node in the job image.
+- **Plain manifests, not the official Helm chart**, which assumes Docker-in-Docker.
 - Kaniko is not used: Google archived it in June 2025 *(researched)*.
 - The build is one script in the template (`ci/build-image.sh`), so the builder can be
   swapped without touching the rest of the pipeline.
-- **Product:** this is the decision that carries the most risk back to OpenShift. As
-  researched: user namespaces are GA from OpenShift 4.20, which ships a
-  `nested-container` SCC meant for this; on 4.18 and 4.19, rootless Buildah needs a
-  custom SCC allowing SETUID and SETGID. Buildah is the more usual builder there. The
-  lab proves the pipeline shape, not the SCC. See Q4.
+- **Product:** the remaining OpenShift question is an SCC that allows an unconfined
+  seccomp profile for the CI service account. As researched: user namespaces are GA
+  from OpenShift 4.20, which ships a `nested-container` SCC meant for this; Buildah is
+  the more usual builder there. Not tested on OpenShift. See Q4.
 
 ### D6. Two orgs: `platform` and `apps`
 
@@ -134,17 +136,16 @@ pulls *(researched)*. The node can then pull app images with no pull secret.
 
 ### D12. Versions
 
-Pinned in one file (`versions.env`) and confirmed in phase 0. As researched on
-2026-12-17:
+Pinned in one file (`versions.env`). As built on 2026-12-17:
 
 | Component | Version | Note |
 |---|---|---|
 | kind node | `kindest/node:v1.37.0` | default for kind 0.33 |
 | Gitea | 28.4.0 | The "1." prefix was dropped at 28.0. |
-| Gitea Helm chart | 12.7.0 with the image tag overridden | Stable chart still ships Gitea 1.26.4. Fallback: 13.0.0 release candidate. |
-| Gitea Runner | 6.2.1 | Renamed from `act_runner`. |
-| Runner Helm chart | `gitea-charts/actions` 0.1.4 | DinD sidecar disabled. |
-| Argo CD | 3.6.7, chart `argo-cd` 10.20.12 | |
+| Gitea Helm chart | 12.7.0 with the image tag overridden | The stable chart ships Gitea 1.27.0. The override works. |
+| Gitea Runner | 6.2.1 | Renamed from `act_runner`. Deployed with plain manifests. |
+| BuildKit | 0.29.0 rootless | Base of the CI job image. |
+| Argo CD | 3.6.6, chart `argo-cd` 10.20.12 | |
 
 Gitea's chart defaults to a clustered PostgreSQL and Valkey. The lab turns both off
 and uses SQLite and in-memory cache with one replica.

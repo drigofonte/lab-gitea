@@ -67,10 +67,6 @@ done
 # fixed dates so an unchanged seed produces the same commit and the push is a no-op.
 push_seed() {
   local dir=$1 repo=$2 tmp
-  if [ "$(gitea_code GET "/repos/platform/$repo")" = 404 ]; then
-    gitea POST /orgs/platform/repos "{\"name\":\"$repo\",\"default_branch\":\"main\",\"private\":false}" >/dev/null
-    log "repo platform/$repo created"
-  fi
   tmp=$(mktemp -d)
   rsync -a --exclude node_modules --exclude .next --exclude next-env.d.ts "$ROOT/seed/$dir/" "$tmp/"
   (
@@ -88,9 +84,19 @@ push_seed() {
   )
   rm -rf "$tmp"
 }
+# push_seed DIR REPO, then: the template is a template, and neither seed repo runs
+# pipelines itself (generated repos still get Actions enabled).
+ensure_seed_repo() {
+  if [ "$(gitea_code GET "/repos/platform/$1")" = 404 ]; then
+    gitea POST /orgs/platform/repos "{\"name\":\"$1\",\"default_branch\":\"main\",\"private\":false}" >/dev/null
+    log "repo platform/$1 created"
+  fi
+  gitea PATCH "/repos/platform/$1" "{\"has_actions\":false,\"template\":$2}" >/dev/null
+}
+ensure_seed_repo app-chart false
+ensure_seed_repo nextjs-template true
 push_seed app-chart app-chart
 push_seed nextjs-template nextjs-template
-gitea PATCH /repos/platform/nextjs-template '{"template":true}' >/dev/null
 
 # ---------------------------------------------------------------- webhooks (D8)
 # ensure_hook URL SECRET EVENTS_JSON

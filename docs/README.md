@@ -4,7 +4,8 @@ A local lab that reproduces the App Factory flow (provision a repo, Argo CD crea
 namespaces, pushes build and deploy to UAT, promotion to prod) with Gitea in place of
 Azure DevOps, on kind.
 
-Status on 2026-12-17: planned, nothing built yet.
+Status on 2026-12-17: built and tested. `make up && make demo` passes starting from no cluster.
+Start with `06-build-log.md` for what was verified and `07-carry-back.md` for what it means for the product.
 
 | File | What it is |
 |---|---|
@@ -13,11 +14,7 @@ Status on 2026-12-17: planned, nothing built yet.
 | [03-decisions.md](03-decisions.md) | Each decision with its reason and what it becomes on OpenShift, and eleven challenges to the setup as briefed. |
 | [04-build-plan.md](04-build-plan.md) | The phased plan for the building agent, starting with the facts to prove first, with a "done when" check per phase. |
 | [05-open-questions.md](05-open-questions.md) | Questions for Rodrigo, each with the default the lab uses if unanswered. |
+| [06-build-log.md](06-build-log.md) | What was verified, what differed from the plan, and what was not tested. |
+| [07-carry-back.md](07-carry-back.md) | Measured timings, findings for the product, lab shortcuts and their replacements. |
 
-Written during the build: `06-build-log.md` (what was verified and what changed) and
-`07-carry-back.md` (what to take back to the product).
-
-To build the lab, give the agent this prompt:
-
-> Build the lab described in `docs/`. Read `docs/01` to `docs/05`, then follow
-> `docs/04-build-plan.md` phase by phase, obeying its rules for the builder.
+`04-build-plan.md` is the plan as written before the build and is kept as a record.

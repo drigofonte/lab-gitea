@@ -1,5 +1,8 @@
 # Design
 
+Built and tested on 2026-12-17. This file describes the lab as built; where the build
+differed from the first plan, see `06-build-log.md`.
+
 Read `01-context-and-requirements.md` first. Reasons for each choice are in
 `03-decisions.md` (D-numbers). Facts the design leans on that must be proven early
 are in `04-build-plan.md`, phase 0 (V-numbers).
@@ -11,12 +14,13 @@ are in `04-build-plan.md`, phase 0 (V-numbers).
  ───────────                          ─────────────────────────────────────────────────
  browser / curl                       ns services
    gitea.localtest.me:30080  ───────►   gitea            (git, API, Actions, registry)
-   localhost:30081           ───┐       act-runner       (host mode, rootless builds)
-   localhost:30082           ─┐ │       app-factory      (Hono API + docs)
-                              │ │
-                              │ └───► ns argocd
-                              │         argocd           (ApplicationSet "apps")
-                              └─────►   (app-factory NodePort is in services)
+   localhost:30082           ───────►   app-factory      (Hono API + docs)
+
+                                      ns ci
+                                        runner           (starts one pod per pipeline job;
+                                                          rootless image builds)
+                                      ns argocd
+   localhost:30081           ───────►   argocd           (ApplicationSet "apps")
 
                                       ns app-<id>-uat    created by Argo CD per app
                                       ns app-<id>-prd    created by Argo CD per app
@@ -87,7 +91,8 @@ cluster on this machine and are not used.
 | `apps` | `app-<id>` | One per provisioned app. Only this org is scanned by Argo CD. |
 
 Keeping the template in a different org from the apps stops Argo CD from treating the
-template as an app (D6).
+template as an app (D6). Actions is switched off on both `platform` repos so that
+seeding the template does not run its pipeline; generated repos still get Actions.
 
 Accounts, each with the least it needs:
 
@@ -95,7 +100,7 @@ Accounts, each with the least it needs:
 |---|---|---|
 | `gitea_admin` | bootstrap script only | admin |
 | `factory-bot` | app-factory | owner of `apps` (create repos, commit values), read on `platform` |
-| `argocd-bot` | Argo CD | read on `apps` and `platform` |
+| `argocd-bot` | Argo CD | read on `apps` and `platform` (token scopes include `read:issue`, which Argo CD's scan needs) |
 | `ci-bot` | pipeline, for the registry push only | write on packages in `apps`, nothing else |
 
 `ci-bot` exists because the pipeline's built-in job token cannot push to the Gitea
@@ -145,13 +150,16 @@ See Q1 and Q2 in `05-open-questions.md`.
 Triggers: push to `main` ignoring `k8s/**`, and manual dispatch. One run at a time per
 repo.
 
-1. Check out with full history.
+All steps are plain shell; no marketplace actions are used.
+
+1. Check out with full history (`git`, with the job token).
 2. `TAG` = first 12 characters of `git log -1 --format=%H -- . ':(exclude)k8s'`.
    This is "the last app commit": a commit that only changes values never changes the tag.
 3. If `apps/app-<id>:<TAG>` is already in the registry, skip the build. This makes
    re-runs safe.
 4. Build and push with rootless BuildKit (D5), logging in to the registry as `ci-bot`.
-   No Docker daemon, no privileged pod.
+   No Docker daemon, no privileged pod. Layers are cached in the registry under the tag
+   `buildcache`, because each job starts in an empty pod.
 5. Set `image.newTag: <TAG>` in `values_uat.yaml`, commit with `[skip ci]` in the
    message, rebase on `main` and push with the built-in job token
    (`permissions: contents: write`). Retry the rebase and push up to 3 times.
@@ -279,22 +287,23 @@ bootstrapped without a chicken-and-egg step.
 
 ## 9. The runner
 
-Gitea Runner (the new name of `act_runner`) installed with the official
-`gitea-charts/actions` Helm chart in `services`, with its Docker-in-Docker sidecar
-turned off. There is no Docker daemon anywhere in the lab.
+Gitea Runner 6 (the new name of `act_runner`), deployed from
+`platform/runner/runner.yaml` into its own namespace, `ci`. There is no Docker daemon
+anywhere in the lab.
 
-Two daemonless ways to run jobs exist. Phase 0 tries them in this order and the first
-that works is used (D5):
+- **Each job runs in its own unprivileged pod**, created by the runner through the
+  Kubernetes API (runner label `lab:kubernetes://lab/ci-job:1`). Jobs are isolated
+  from each other and leave nothing behind.
+- **The runner's access** is limited to namespace `ci`: create, get, list and delete
+  pods; exec and logs; create and delete secrets. That is why it is not in `services`,
+  where those rights would reach Gitea's own secrets.
+- **The job image** (`platform/runner/Dockerfile`) is rootless BuildKit plus bash,
+  git, curl, jq and yq. It is built on the host and loaded into kind. It has no Node,
+  because the pipeline uses no marketplace actions.
+- **Job pods run as** uid 1000 with `seccompProfile: Unconfined`. That is all rootless
+  BuildKit needed. They are not privileged and get no added capabilities.
 
-1. **Job pods** (label `lab:kubernetes://<job image>`). Each job runs in its own
-   unprivileged pod, created by the runner through the Kubernetes API. Jobs are
-   isolated from each other and the model maps directly onto OpenShift.
-2. **Host mode** (label `lab:host`). Jobs run inside the runner's own container. It is
-   simpler, but all jobs share one filesystem.
-
-Either way there is one custom image, built on the host and loaded into kind, holding
-what a job needs: Node (JavaScript actions such as checkout need it), git, `yq` and
-rootless BuildKit. It runs as a non-root user.
+The official Helm chart is not used: it is built around a Docker-in-Docker sidecar.
 
 ## 10. This repository
 
@@ -304,7 +313,7 @@ Makefile                  up, down, status, demo, and one target per phase
 cluster/                  kind config, CoreDNS patch, containerd registry config
 platform/
   gitea/                  Helm values
-  runner/                 runner image (Dockerfile) and manifests
+  runner/                 CI job image (Dockerfile) and runner manifests (namespace ci)
   argocd/                 Helm values, AppProject, ApplicationSet, repo-creds
 bootstrap/                idempotent scripts: orgs, bots, tokens, seed repos, webhook
 seed/
