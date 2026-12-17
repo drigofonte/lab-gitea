@@ -1,0 +1,7 @@
+node_modules
+.next
+.git
+.gitea
+k8s
+ci
+README.md

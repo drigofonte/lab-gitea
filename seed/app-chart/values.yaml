@@ -1,0 +1,17 @@
+# Defaults. Each app repo overrides `app` and `image` in
+# k8s/values/dev/values_<env>.yaml.
+app:
+  id: ""
+  displayName: ""
+  env: ""
+image:
+  repository: ""
+  # Empty means "nothing built yet": only the info ConfigMap is deployed.
+  newTag: ""
+  # Optional. When set, the image is pinned by digest and newTag is only informative.
+  digest: ""
+replicas: 1
+port: 3000
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 384Mi }

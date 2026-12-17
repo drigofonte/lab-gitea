@@ -1,0 +1,48 @@
+{{- if .Values.image.newTag }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels: {{- include "app.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "app.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app
+          image: {{ include "app.image" . | quote }}
+          ports:
+            - { name: http, containerPort: {{ .Values.port }} }
+          env:
+            - { name: PORT, value: {{ .Values.port | quote }} }
+            - { name: HOSTNAME, value: "0.0.0.0" }
+            - { name: APP_ID, value: {{ .Values.app.id | quote }} }
+            - { name: APP_DISPLAY_NAME, value: {{ .Values.app.displayName | quote }} }
+            - { name: APP_ENV, value: {{ .Values.app.env | quote }} }
+            - { name: IMAGE_TAG, value: {{ .Values.image.newTag | quote }} }
+          readinessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            initialDelaySeconds: 10
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: cache, mountPath: /app/.next/cache }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: cache, emptyDir: {} }
+{{- end }}

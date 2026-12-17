@@ -1,0 +1,9 @@
+# Deployment values for the uat environment. Argo CD applies this file to namespace
+# ${REPO_NAME}-uat. Changing image.newTag rolls that namespace to that image.
+app:
+  id: ${REPO_NAME}
+  displayName: "${REPO_DESCRIPTION}"
+  env: uat
+image:
+  repository: gitea.localtest.me:30080/${REPO_OWNER}/${REPO_NAME}
+  newTag: ""

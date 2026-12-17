@@ -1,0 +1,4 @@
+# Files in which Gitea expands ${REPO_NAME}, ${REPO_DESCRIPTION} and ${REPO_OWNER}
+# when a repo is generated from this template.
+k8s/values/dev/*.yaml
+README.md

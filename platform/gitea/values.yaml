@@ -1,0 +1,50 @@
+# Gitea for the lab: one replica, SQLite, no external cache. See docs/03-decisions.md D3, D12.
+strategy:
+  type: Recreate
+image:
+  rootless: true
+service:
+  http:
+    type: NodePort
+    port: 30080        # same number as the NodePort and the host port, so one URL works everywhere
+    nodePort: 30080
+    clusterIP: ""
+postgresql-ha:
+  enabled: false
+postgresql:
+  enabled: false
+valkey-cluster:
+  enabled: false
+valkey:
+  enabled: false
+persistence:
+  enabled: true
+  size: 5Gi
+gitea:
+  admin:
+    existingSecret: gitea-admin
+    passwordMode: keepUpdated
+  config:
+    server:
+      ROOT_URL: http://gitea.localtest.me:30080/
+      SSH_DOMAIN: gitea.localtest.me
+      DISABLE_SSH: true
+    database:
+      DB_TYPE: sqlite3
+    session:
+      PROVIDER: memory
+    cache:
+      ADAPTER: memory
+    queue:
+      TYPE: level
+    service:
+      DISABLE_REGISTRATION: true
+    actions:
+      ENABLED: true
+    packages:
+      ENABLED: true
+    webhook:
+      # webhooks go to in-cluster services (Argo CD, app-factory)
+      ALLOWED_HOST_LIST: "*"
+    repository:
+      DEFAULT_BRANCH: main

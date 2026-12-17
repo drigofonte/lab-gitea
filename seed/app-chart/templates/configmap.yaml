@@ -1,0 +1,11 @@
+{{- /* Always rendered, so the Application has something to sync before the first build. */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-info
+  labels: {{- include "app.labels" . | nindent 4 }}
+data:
+  id: {{ required "app.id is required" .Values.app.id | quote }}
+  displayName: {{ .Values.app.displayName | quote }}
+  env: {{ required "app.env is required" .Values.app.env | quote }}
+  imageTag: {{ .Values.image.newTag | quote }}

@@ -1,0 +1,123 @@
+# Gitea Runner in "job pod" mode: each pipeline job runs in its own unprivileged pod.
+# There is no Docker daemon. Runner and job pods live in namespace `ci`, so the
+# runner's access to pods and secrets never reaches the `services` namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ci
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: runner
+  namespace: ci
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: runner
+  namespace: ci
+rules:
+  - { apiGroups: [""], resources: [pods], verbs: [create, get, list, delete] }
+  - { apiGroups: [""], resources: [pods/exec], verbs: [create, get] }
+  - { apiGroups: [""], resources: [pods/log], verbs: [get] }
+  - { apiGroups: [""], resources: [secrets], verbs: [create, delete] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: runner
+  namespace: ci
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: runner }
+subjects:
+  - { kind: ServiceAccount, name: runner, namespace: ci }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: runner-config
+  namespace: ci
+data:
+  config.yaml: |
+    log:
+      level: info
+    runner:
+      file: /data/.runner
+      capacity: 2
+      labels:
+        - "lab:kubernetes://${CI_JOB_IMAGE}"
+    cache:
+      enabled: false
+    kubernetes:
+      namespace: ci
+      pod_template:
+        spec:
+          # What rootless BuildKit needs, and nothing more: a non-root user and an
+          # unconfined seccomp profile (it creates a user namespace). Not privileged.
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: Unconfined
+          containers:
+            - name: job
+              imagePullPolicy: IfNotPresent
+              resources:
+                requests: { cpu: 250m, memory: 512Mi }
+                limits: { memory: 3Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runner
+  namespace: ci
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: runner }
+  template:
+    metadata:
+      labels: { app: runner }
+      annotations: { config-hash: "${CONFIG_HASH}" }
+    spec:
+      serviceAccountName: runner
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: runner
+          image: docker.gitea.com/runner:${RUNNER_VERSION}
+          env:
+            - { name: CONFIG_FILE, value: /config/config.yaml }
+            - { name: GITEA_INSTANCE_URL, value: "${GITEA_URL}" }
+            - { name: GITEA_RUNNER_NAME, value: lab-runner }
+            - { name: GITEA_RUNNER_LABELS, value: "lab:kubernetes://${CI_JOB_IMAGE}" }
+            - { name: CI_JOB_IMAGE, value: "${CI_JOB_IMAGE}" }
+            - { name: HOME, value: /data }
+            - name: GITEA_RUNNER_REGISTRATION_TOKEN
+              valueFrom: { secretKeyRef: { name: runner-registration, key: token } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /config }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: runner-data }
+        - name: config
+          configMap: { name: runner-config }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: runner-data
+  namespace: ci
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 1Gi } }

@@ -1,0 +1,20 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: lab-gitea
+# Lets containerd read per-registry settings from /etc/containerd/certs.d, where
+# cluster/network.sh marks the Gitea registry as plain HTTP.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+    [plugins."io.containerd.transfer.v1.local"]
+      config_path = "/etc/containerd/certs.d"
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Gitea (git, API, registry)
+      - { containerPort: 30080, hostPort: 30080, listenAddress: "127.0.0.1", protocol: TCP }
+      # Argo CD UI
+      - { containerPort: 30081, hostPort: 30081, listenAddress: "127.0.0.1", protocol: TCP }
+      # app-factory API
+      - { containerPort: 30082, hostPort: 30082, listenAddress: "127.0.0.1", protocol: TCP }
