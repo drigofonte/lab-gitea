@@ -17,10 +17,15 @@ mkdir -p "$HOME/.docker"
 auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')
 printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$REGISTRY" "$auth" > "$HOME/.docker/config.json"
 
+# Layers are cached in the registry under the tag `buildcache`, because every job
+# runs in a fresh pod with nothing on disk.
+cache="type=registry,ref=${IMAGE}:buildcache,registry.insecure=true"
 buildctl-daemonless.sh build \
   --frontend dockerfile.v0 \
   --local context=. \
   --local dockerfile=. \
+  --import-cache "$cache" \
+  --export-cache "$cache,mode=max,image-manifest=true,oci-mediatypes=true" \
   --output "type=image,name=${IMAGE}:${TAG},push=true,registry.insecure=true"
 
 echo "Pushed ${IMAGE}:${TAG}"

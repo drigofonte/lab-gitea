@@ -1,0 +1,17 @@
+# The only project app Applications may use. It is what stops an app repo from
+# deploying anywhere but its own app-* namespaces.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  description: App Factory apps
+  sourceRepos:
+    - http://gitea.localtest.me:30080/apps/*
+    - http://gitea.localtest.me:30080/platform/app-chart.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: app-*
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }

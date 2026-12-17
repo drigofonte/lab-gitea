@@ -1,0 +1,67 @@
+# One Application per app repo and environment.
+#
+# Repos are found by scanning the Gitea org `apps` for repos that hold both values
+# files. The scan runs when app-factory asks for it (on a Gitea "repository created"
+# webhook) and every 5 minutes as a backstop.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    # A repo that disappears from the scan must not take its namespaces with it.
+    applicationsSync: create-update
+    preserveResourcesOnDeletion: true
+  generators:
+    - matrix:
+        generators:
+          - scmProvider:
+              cloneProtocol: https
+              requeueAfterSeconds: 300
+              gitea:
+                owner: apps
+                api: http://gitea.localtest.me:30080
+                tokenRef: { secretName: gitea-scm, key: token }
+              filters:
+                - repositoryMatch: ^app-
+                  branchMatch: ^main$
+                  pathsExist:
+                    - k8s/values/dev/values_uat.yaml
+                    - k8s/values/dev/values_prd.yaml
+          - list:
+              elements:
+                # chartRevision lets prod pin a chart tag while UAT tracks main.
+                - { env: uat, chartRevision: main }
+                - { env: prd, chartRevision: main }
+  template:
+    metadata:
+      name: "{{ .repository }}-{{ .env }}"
+      labels:
+        app-factory/app-id: "{{ .repository }}"
+        app-factory/env: "{{ .env }}"
+    spec:
+      project: apps
+      sources:
+        - repoURL: http://gitea.localtest.me:30080/platform/app-chart.git
+          targetRevision: "{{ .chartRevision }}"
+          path: .
+          helm:
+            releaseName: app
+            valueFiles:
+              - $values/k8s/values/dev/values_{{ .env }}.yaml
+        - repoURL: "{{ .url }}"
+          targetRevision: main
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ .repository }}-{{ .env }}"
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions: [CreateNamespace=true]
+        managedNamespaceMetadata:
+          labels:
+            app-factory/app-id: "{{ .repository }}"
+            app-factory/env: "{{ .env }}"

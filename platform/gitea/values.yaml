@@ -43,8 +43,9 @@ gitea:
       ENABLED: true
     packages:
       ENABLED: true
-    webhook:
-      # webhooks go to in-cluster services (Argo CD, app-factory)
-      ALLOWED_HOST_LIST: "*"
+    security:
+      # Gitea 28 blocks outgoing calls to private addresses unless allowed. Webhooks
+      # go to in-cluster Services (Argo CD, app-factory), which are private addresses.
+      ALLOWED_HOST_LIST: private
     repository:
       DEFAULT_BRANCH: main

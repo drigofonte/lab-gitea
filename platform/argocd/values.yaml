@@ -1,0 +1,17 @@
+# Argo CD for the lab: single replicas, plain HTTP on NodePort 30081, no Dex, no notifications.
+global:
+  domain: localhost:30081
+dex:
+  enabled: false
+notifications:
+  enabled: false
+configs:
+  params:
+    server.insecure: true
+  cm:
+    # Polling is only the backstop; Gitea webhooks drive syncs (docs/03-decisions.md D8).
+    timeout.reconciliation: 180s
+server:
+  service:
+    type: NodePort
+    nodePortHttp: 30081

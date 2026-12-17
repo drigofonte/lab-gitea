@@ -1,0 +1,76 @@
+# app-factory in namespace `services`, reachable on the host at http://localhost:30082.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app-factory
+  namespace: services
+---
+# In namespace argocd: read Application status, and patch the one ApplicationSet
+# (to ask for an immediate scan of Gitea). Nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-factory
+  namespace: argocd
+rules:
+  - { apiGroups: [argoproj.io], resources: [applications], verbs: [get, list] }
+  - { apiGroups: [argoproj.io], resources: [applicationsets], resourceNames: [apps], verbs: [get, patch] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: app-factory
+  namespace: argocd
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: app-factory }
+subjects:
+  - { kind: ServiceAccount, name: app-factory, namespace: services }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-factory
+  namespace: services
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: app-factory }
+  template:
+    metadata:
+      labels: { app: app-factory }
+    spec:
+      serviceAccountName: app-factory
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app-factory
+          image: ${APP_FACTORY_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: GITEA_URL, value: "${GITEA_URL}" }
+            # Lets Node trust the Kubernetes API's certificate.
+            - { name: NODE_EXTRA_CA_CERTS, value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt }
+          envFrom:
+            - secretRef: { name: app-factory }   # GITEA_TOKEN, WEBHOOK_SECRET
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-factory
+  namespace: services
+spec:
+  type: NodePort
+  selector: { app: app-factory }
+  ports:
+    - { name: http, port: 80, targetPort: http, nodePort: 30082 }

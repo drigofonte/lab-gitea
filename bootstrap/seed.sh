@@ -23,17 +23,20 @@ ensure_bot() {
     gitea POST /admin/users "{\"username\":\"$name\",\"email\":\"$name@lab.local\",\"password\":\"$pw\",\"must_change_password\":false}" >/dev/null
     log "user $name created"
   fi
-  if [ -s "$tokfile" ] && [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token $(cat "$tokfile")" "$GITEA_URL/api/v1/version")" = 200 ] \
+  # A token is kept only while it works and was made with the scopes asked for now.
+  if [ -s "$tokfile" ] && [ "$(cat "$tokfile.scopes" 2>/dev/null)" = "$scopes" ] && [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token $(cat "$tokfile")" "$GITEA_URL/api/v1/version")" = 200 ] \
      && curl -s -u "$name:$pw" "$GITEA_URL/api/v1/users/$name/tokens" | jq -e '.[] | select(.name=="lab")' >/dev/null; then
     return
   fi
   curl -s -o /dev/null -u "$name:$pw" -X DELETE "$GITEA_URL/api/v1/users/$name/tokens/lab" || true
   curl -sS --fail-with-body -u "$name:$pw" -H 'Content-Type: application/json' \
     -d "{\"name\":\"lab\",\"scopes\":$scopes}" "$GITEA_URL/api/v1/users/$name/tokens" | jq -r .sha1 > "$tokfile"
+  printf '%s' "$scopes" > "$tokfile.scopes"
   log "token for $name created"
 }
 ensure_bot factory-bot '["write:repository","write:organization","read:user","read:package"]'
-ensure_bot argocd-bot  '["read:repository","read:organization","read:user"]'
+# read:issue because Argo CD's Gitea scan also lists each repo's issue labels.
+ensure_bot argocd-bot  '["read:repository","read:organization","read:user","read:issue"]'
 ensure_bot ci-bot      '["write:package","read:user"]'
 
 # ---------------------------------------------------------------- teams
