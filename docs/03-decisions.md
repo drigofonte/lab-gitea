@@ -1,8 +1,10 @@
 # Decisions and challenges
 
 Each decision says what was chosen, why, and what it becomes in the product on
-OpenShift. "Rodrigo" marks decisions he made on 2026-12-17; the rest are defaults I
-picked and he can overturn.
+OpenShift. "Rodrigo" marks decisions he made (those among D1 to D8 on 2026-12-17, D13 to D17 on
+2026-12-18);
+the rest are defaults the builder picked and he can overturn. "I" in this file is the
+LLM that designed and built the lab.
 
 Facts marked *(researched)* come from docs and source read on 2026-12-17. They are
 re-checked in phase 0 of the build plan before anything is built on them.
@@ -21,7 +23,8 @@ repo description and in the values files.
 
 ### D2. Promotion: app-factory endpoint, direct commit (Rodrigo)
 
-`POST /app/{id}/promote` commits the tag to `values_prd.yaml` as `factory-bot`.
+`POST /app/{id}/promote` commits the tag, and since D13 its digest, to
+`values_prd.yaml` as `factory-bot`.
 
 - The App Factory stays the control plane and prod changes have one entry point.
 - Git history of `values_prd.yaml` is the audit trail, but it records the bot, not the
@@ -135,7 +138,8 @@ pulls *(researched)*. The node can then pull app images with no pull secret.
 
 ### D12. Versions
 
-Pinned in one file (`versions.env`). As built on 2026-12-17:
+Pinned in one file (`versions.env`), except the kind node image, which is whatever
+the installed kind defaults to. As built on 2026-12-17:
 
 | Component | Version | Note |
 |---|---|---|
@@ -278,6 +282,10 @@ push junk images, fill the registry, and delete other apps' images, which would 
 their pods from being pulled on a new node. Closing that needs per-app registry
 permissions, which Gitea's package scopes do not offer below org level today.
 
+One indirect route was not tested: the pipeline keeps its build cache in the registry
+under the tag `buildcache`, writable with the same credential. A poisoned cache could
+influence what another app's next build produces.
+
 ### C6. Runner isolation and capacity
 
 In host mode all jobs share one filesystem and one job runs at a time. Job pods fix
@@ -310,3 +318,17 @@ in front of the commit (in app-factory), not in Argo CD.
 The lab sets the ApplicationSet to keep Applications and namespaces when a repo
 disappears, because the alternative is that deleting or archiving a repo silently
 deletes prod. The product needs an explicit decommission flow: Q5.
+
+### C12. Whoever can push to an app repo controls its prod (found 2026-12-18)
+
+The promotion rules live in the app-factory endpoint. The values files live in the
+app repo. Anyone with push rights on an app repo's `main` can edit `values_prd.yaml`
+directly, and prod syncs automatically (C10). That skips every rule: the image need
+not be one UAT ran, and `image.repository` can name any registry. The lab has no
+developer accounts, so this was never exercised; it was found by a review of the docs
+against the code.
+
+It is the same root as C1 and C2: deployment state in a repo the team writes to.
+Options, none built: move the values out of the app repo (Q8); protect the two files
+with path-based push rules; or check images at admission. The app chart also lets
+values set `replicas`, `port` and `resources`, bounded only by the namespace quota.

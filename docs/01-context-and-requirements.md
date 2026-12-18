@@ -2,6 +2,15 @@
 
 Status: agreed with Rodrigo on 2026-12-17. Changes to this file need his sign-off.
 
+The table below is the requirements as agreed that day and is kept unchanged. Three
+were refined by his decisions on 2026-12-18 (`03-decisions.md`, D13 to D16):
+
+- R6: the pipeline now lives in a shared repo, `platform/pipelines`; the template repo
+  only calls it (D14).
+- R10: promotion copies the UAT tag and its image digest, not the tag alone (D13).
+- R11: the platform repo now holds two charts, `app` and `tenant` (D16), and prod runs
+  a released version of them (D15).
+
 ## Why this lab exists
 
 The App Factory today runs on OpenShift + Argo CD, with Azure DevOps (ADO) repos and

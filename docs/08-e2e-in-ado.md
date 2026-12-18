@@ -85,9 +85,10 @@ In order of how much it will matter:
    the webhooks work, so they are worth keeping, but expect to set
    `E2E_TIMEOUT_SCALE` on a shared cluster.
 
-6. **One build at a time.** Each run does three image builds through the shared
-   runner. Two test runs at once are safe (each has its own app) but will queue
-   behind each other; this was not tried.
+6. **Concurrent test runs were not tried.** Each run does three image builds. Builds
+   of one app queue behind each other; the lab's single runner takes two jobs at a
+   time. Two test runs at once should be safe (each has its own app) and will compete
+   for those two slots.
 
 7. **The registry check is Gitea-specific.** Step 6 overwrites a tag by talking to
    the registry API as Gitea implements it. It is skipped when `GITEA_USER` is unset.

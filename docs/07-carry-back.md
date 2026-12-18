@@ -1,11 +1,10 @@
 # What to carry back to the product
 
-Sections 1 to 3 were written after the first build on 2026-12-17. "Added on 2026-12-18"
-at the end covers what the second round changed or found; where the two disagree, the
-later one holds.
-
-Written after the lab was built and tested on 2026-12-17. Everything here was observed
-on the lab unless it says "not tested".
+Written in two rounds. Everything up to "Still open" was written after the first build
+on 2026-12-17; "Added on 2026-12-18" at the end covers what the second round changed
+or found. Where the two disagree, the later one holds. Everything here was observed on
+the lab unless it says "not tested". For a summary of the whole lab, start with
+`00-handoff.md`.
 
 ## It works, and it is fast
 
@@ -16,7 +15,7 @@ on the lab unless it says "not tested".
 | Later push to `main` to UAT serving it | about 20 s (build 10 to 15 s, Argo CD 3 s, rollout 3 to 5 s) |
 | Values commit to Argo CD applying it | 3 to 4 s |
 | Promote call to prod serving the image | about 5 s |
-| Whole lab from nothing | about 3 min |
+| Whole lab from nothing | about 3 min (5 min 45 s on the second day; image pulls vary) |
 
 These are one-node laptop numbers with one app building at a time. They show the
 mechanism has no built-in waits, not what a loaded cluster will do.
@@ -44,20 +43,22 @@ mechanism has no built-in waits, not what a loaded cluster will do.
 4. **Push the build cache to the registry.** With a pod per job there is no local
    cache. Registry cache took builds from about 90 s to 10 to 15 s.
 
-5. **The pipeline's built-in token is enough for the write-back, and safe.** It can
-   push the values commit, and Gitea does not start a run for pushes made with it.
-   That removes the loop risk at the source. The path filter, `[skip ci]` and the tag
-   rule are extra guards, not the mechanism.
+5. **The pipeline's built-in token is enough for the write-back.** It can push the
+   values commit, and no run was ever started by one. Gitea documents that pushes made
+   with it start no run, but the lab did not isolate that rule: every write-back is
+   also covered by the path filter (tested alone, with a personal token), `[skip ci]`
+   and the tag rule. The push does fire the webhook, so Argo CD still hears of it.
 
 6. **The built-in token cannot push images.** This is the weak spot. The lab uses one
    `ci-bot` token as an org secret, readable by every app's pipeline, so any app can
-   overwrite any other app's image (C5). Deploy by digest, or track the upstream fix
-   (Gitea pull requests 39070 and 39864), before this goes near production.
+   overwrite any other app's image (C5). Since 2026-12-18 environments run a digest, so
+   that no longer changes what runs (D13); the credential is still shared. Track the
+   upstream fix (Gitea pull requests 39070 and 39864).
 
 7. **Argo CD cannot hear about new Gitea repos on its own.** Its ApplicationSet webhook
    has no Gitea support. The bridge is small: Gitea sends "repository created" to
-   app-factory, which sets one annotation on the ApplicationSet. It needs `patch` on
-   that one object and nothing else. Values changes need no bridge: Argo CD accepts
+   app-factory, which sets one annotation on the ApplicationSets. It needs `patch` on
+   those objects (and, since the reconcile loop, read and patch on Applications). Values changes need no bridge: Argo CD accepts
    Gitea's push webhook through its Gogs handler.
 
 8. **Gitea 28 blocks calls to private addresses by default.** Webhooks to in-cluster
@@ -92,7 +93,6 @@ mechanism has no built-in waits, not what a loaded cluster will do.
 | Public `apps` org so the node pulls images without credentials | Private org and a pull secret per namespace or cluster-wide |
 | SQLite, in-memory cache, one replica of everything | PostgreSQL, external cache, sized replicas |
 | app-factory has no authentication | OIDC, per-app authorisation, the caller's name in the promotion commit |
-| Images deployed by tag | By digest (the chart already accepts `image.digest`) |
 | Bootstrap by shell script | However the platform is managed today |
 | One runner, two jobs at a time | Several runners or autoscaling |
 

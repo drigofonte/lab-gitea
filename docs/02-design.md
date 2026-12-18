@@ -189,8 +189,9 @@ marketplace actions are used.
    registry keeps an image only while something names it; without this step, pushing
    another image over the tag would delete the one environments are pinned to (D13).
 5. Set `image.newTag` and `image.digest` in `values_uat.yaml`, commit with `[skip ci]`
-   in the message, rebase on `main` and push with the built-in job token
-   (`permissions: contents: write`). Retry the rebase and push up to 3 times.
+   in the message, and push with the built-in job token
+   (`permissions: contents: write`). If the push is rejected, fetch `main`, apply the
+   change again and push, up to 3 times.
 
 Four separate guards stop the pipeline from triggering itself on its own values
 commit: pushes made with the job token do not start runs, the `k8s/**` path filter,
@@ -286,7 +287,7 @@ It keeps no database. Gitea is the record of which apps exist (D9).
 
 | Method and path | What it does |
 |---|---|
-| `POST /app` | Body `{displayName}`. Mints an ID, generates the repo from the template with the display name as its description, then dispatches the first pipeline run. Returns `201` with the id, repo URL, namespaces, the run and links. |
+| `POST /app` | Body `{displayName}`. Mints an ID, generates the repo from the template with the display name as its description, then dispatches the first pipeline run. Returns `201` with the id, repo URL, namespaces and the first run. If the run could not be started the answer has `firstBuild: null` and a `warning`. |
 | `GET /app` | Lists apps: every repo in `apps` named like an app ID. |
 | `GET /app/{id}` | One app: tag and digest per environment, whether there is something to promote, latest pipeline run, and the sync and health state of both Argo CD Applications. |
 | `POST /app/{id}/build` | Dispatches a pipeline run. Used to retry when the first run could not be started. |

@@ -10,14 +10,15 @@ on a kind cluster:
    container registry and deployed to UAT, pinned to the image's digest.
 4. `POST /app/{id}/promote` puts the image UAT ran in prod. Nothing is rebuilt.
 
-Design, decisions and what was learned are in [`docs/`](docs/README.md).
+Design, decisions and what was learned are in [`docs/`](docs/README.md). To take the
+ideas to another repo, start with [`docs/00-handoff.md`](docs/00-handoff.md).
 
 ## Run it
 
 Needs Docker, kind, kubectl, helm, jq and an internet connection.
 
 ```sh
-make up             # about 3 minutes; safe to run again
+make up             # 3 to 6 minutes; safe to run again
 make demo           # end-to-end test of the whole flow; leaves its app to look at
 make e2e            # the same test as CI runs it: cleans up, writes .lab/e2e-junit.xml
 make test-platform  # lab-only: recovery from lost webhooks, chart pinning (2 to 5 minutes)

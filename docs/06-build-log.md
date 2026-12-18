@@ -1,5 +1,10 @@
 # Build log
 
+Two rounds: the first build on 2026-12-17 (this part), and "Second round, 2026-12-18"
+further down. Statements in the first part describe the lab as it was then; where the
+second round changed something, the second round holds. `02-design.md` is always the
+current state.
+
 Built on 2026-12-17 on the machine described in `01`. The lab was built in layers,
 then deleted and rebuilt from nothing with `make up`, and `make demo` was run against
 the rebuilt cluster.
@@ -56,6 +61,7 @@ building the real thing, on a cluster that was later deleted and rebuilt clean.
 8. **Actions is switched off on the two `platform` repos.** Otherwise pushing the
    template to Gitea runs its pipeline.
 9. **`factory-bot` also has `read:package`**, to check an image exists before promoting.
+   (Removed in the second round: promotion no longer asks the registry.)
 10. **`POST /app` body is `{displayName}` only**, and the list endpoint selects repos by
     the `app-xxxxxx` name pattern, not by topic.
 
@@ -68,7 +74,8 @@ building the real thing, on a cluster that was later deleted and rebuilt clean.
   180. Why it took longer than the setting was not investigated. A lost webhook
   therefore costs about 5 minutes, not 3. The ApplicationSet's own 5-minute re-scan
   (for new repos) was not tested with its webhook off.
-- **C9 (one shared pipeline through a reusable workflow) was not tried.**
+- **C9 (one shared pipeline through a reusable workflow) was not tried.** (Done in
+  the second round.)
 - **C2 (branch protection against the pipeline's commit) was not tried.**
 - **`make open`** opens a browser, so the test does not use it; the port-forward it
   relies on was checked by hand and served the app.

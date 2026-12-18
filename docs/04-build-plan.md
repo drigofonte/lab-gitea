@@ -1,5 +1,10 @@
 # Build plan
 
+> **Historical.** This is the plan as written on 2026-12-17, before anything was
+> built. The lab has since changed: file names, the pipeline's location, the charts
+> and several steps differ. Do not build from this file. `00-handoff.md` and
+> `02-design.md` describe the lab as it is.
+
 For the agent (Fable or Opus) that builds the lab. Read `01` to `03` first; `02-design.md`
 is the specification.
 
