@@ -8,7 +8,8 @@ image:
   repository: ""
   # Empty means "nothing built yet": only the info ConfigMap is deployed.
   newTag: ""
-  # Optional. When set, the image is pinned by digest and newTag is only informative.
+  # sha256 digest of the image. When set, the pod runs exactly this image and newTag
+  # is only a label for people. The pipeline and the App Factory always set it.
   digest: ""
 replicas: 1
 port: 3000

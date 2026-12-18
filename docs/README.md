@@ -4,7 +4,7 @@ A local lab that reproduces the App Factory flow (provision a repo, Argo CD crea
 namespaces, pushes build and deploy to UAT, promotion to prod) with Gitea in place of
 Azure DevOps, on kind.
 
-Status on 2026-12-17: built and tested. `make up && make demo` passes starting from no cluster.
+Status on 2026-12-18: built, extended and tested. `make up && make demo` passes starting from no cluster.
 Start with `06-build-log.md` for what was verified and `07-carry-back.md` for what it means for the product.
 
 | File | What it is |
@@ -16,5 +16,6 @@ Start with `06-build-log.md` for what was verified and `07-carry-back.md` for wh
 | [05-open-questions.md](05-open-questions.md) | Questions for Rodrigo, each with the default the lab uses if unanswered. |
 | [06-build-log.md](06-build-log.md) | What was verified, what differed from the plan, and what was not tested. |
 | [07-carry-back.md](07-carry-back.md) | Measured timings, findings for the product, lab shortcuts and their replacements. |
+| [08-e2e-in-ado.md](08-e2e-in-ado.md) | Evaluation of the end-to-end test for use from an Azure DevOps pipeline. |
 
 `04-build-plan.md` is the plan as written before the build and is kept as a record.

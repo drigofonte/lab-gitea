@@ -7,25 +7,36 @@ import { GiteaError } from "../src/gitea.js";
 const cfg: Config = {
   port: 0, giteaUrl: "http://gitea", giteaToken: "t", webhookSecret: "hook-secret", appsOrg: "apps",
   templateOwner: "platform", templateRepo: "nextjs-template", workflowFile: "build.yaml",
-  argoNamespace: "argocd", applicationSet: "apps", kubeApi: "", kubeTokenFile: "",
+  argoNamespace: "argocd", applicationSets: ["apps", "tenants"], chartsRepo: "platform/charts",
+  reconcileSeconds: 0, reconcileGraceSeconds: 20, kubeApi: "", kubeTokenFile: "",
 };
-const values = (tag: string) => `app:\n  id: app-abc123\nimage:\n  repository: r\n  newTag: "${tag}"\n`;
-const repo = { name: "app-abc123", description: "Expenses", htmlUrl: "http://gitea/apps/app-abc123", createdAt: "2026-12-17T00:00:00Z" };
+const digestOf = (tag: string) => (tag ? `sha256:${tag}` : "");
+const values = (tag: string) => `app:\n  id: app-abc123\nimage:\n  repository: r\n  newTag: "${tag}"\n  digest: "${digestOf(tag)}"\n`;
+const repo = {
+  name: "app-abc123", description: "Expenses", htmlUrl: "http://gitea/apps/app-abc123",
+  cloneUrl: "http://gitea/apps/app-abc123.git", createdAt: "2026-12-17T00:00:00Z", updatedAt: "2026-12-17T00:00:00Z",
+};
+/** Earlier versions of the UAT values file, newest first: commit sha -> tag it deployed. */
+const uatHistory: Record<string, string> = { c3: "cccccccccccc", c2: "bbbbbbbbbbbb", c1: "aaaaaaaaaaaa" };
 
 function setup(tags: { uat: string; prd: string }, overrides: Record<string, unknown> = {}) {
   const gitea = {
     generateRepo: vi.fn(async (name: string, description: string) => ({ ...repo, name, description })),
     getRepo: vi.fn(async (name: string) => (name === repo.name ? repo : null)),
     listRepos: vi.fn(async () => [repo, { ...repo, name: "not-an-app" }]),
-    getFile: vi.fn(async (_r: string, path: string) => ({ content: values(path.includes("uat") ? tags.uat : tags.prd), sha: "sha1" })),
+    getFile: vi.fn(async (_r: string, path: string, ref = "main") => ({
+      content: values(ref !== "main" ? uatHistory[ref]! : path.includes("uat") ? tags.uat : tags.prd),
+      sha: "sha1",
+    })),
+    fileCommits: vi.fn(async () => Object.keys(uatHistory)),
     putFile: vi.fn(async () => "commit1"),
     dispatchBuild: vi.fn(async () => ({ runId: 7, url: "http://gitea/run/7" })),
     latestRun: vi.fn(async () => null),
-    imageExists: vi.fn(async () => true),
     ...overrides,
   };
-  const kube = { enabled: true, applicationStatus: vi.fn(async () => null), refreshApplicationSet: vi.fn(async () => {}) };
-  const app = createApp(cfg, gitea as never, kube as never);
+  const kube = { enabled: true, applicationStatus: vi.fn(async () => null), refreshApplicationSets: vi.fn(async () => {}) };
+  const reconciler = { stats: { runs: 3, errors: 0, healedMissing: 1, healedStale: 2, lastSuccess: 1700000000 } };
+  const app = createApp(cfg, gitea as never, kube as never, reconciler as never);
   const post = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
     app.request(path, {
       method: "POST",
@@ -78,22 +89,27 @@ describe("GET /app", () => {
 });
 
 describe("POST /app/{id}/promote", () => {
-  it("commits the UAT tag to the prod values file", async () => {
+  it("commits UAT's tag and digest to the prod values file", async () => {
     const { post, gitea } = setup({ uat: "bbbbbbbbbbbb", prd: "aaaaaaaaaaaa" });
     const res = await post("/app/app-abc123/promote", {});
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ id: "app-abc123", from: "aaaaaaaaaaaa", to: "bbbbbbbbbbbb", commit: "commit1" });
+    expect(await res.json()).toEqual({
+      id: "app-abc123", from: "aaaaaaaaaaaa", to: "bbbbbbbbbbbb", digest: "sha256:bbbbbbbbbbbb", commit: "commit1",
+    });
     const [, path, content, sha] = gitea.putFile.mock.calls[0] as unknown as string[];
     expect(path).toBe("k8s/values/dev/values_prd.yaml");
     expect(content).toContain('newTag: "bbbbbbbbbbbb"');
+    expect(content).toContain('digest: "sha256:bbbbbbbbbbbb"');
     expect(sha).toBe("sha1");
   });
   it("works without a request body", async () => {
     expect((await setup({ uat: "bbbbbbbbbbbb", prd: "" }).post("/app/app-abc123/promote")).status).toBe(200);
   });
-  it("promotes the tag that was asked for, not the newer UAT tag", async () => {
-    const { post } = setup({ uat: "cccccccccccc", prd: "aaaaaaaaaaaa" });
-    expect((await (await post("/app/app-abc123/promote", { tag: "bbbbbbbbbbbb" })).json()).to).toBe("bbbbbbbbbbbb");
+  it("promotes an older tag with the digest UAT ran it under, without asking the registry", async () => {
+    const { post, gitea } = setup({ uat: "cccccccccccc", prd: "aaaaaaaaaaaa" });
+    const body = await (await post("/app/app-abc123/promote", { tag: "bbbbbbbbbbbb" })).json();
+    expect(body).toMatchObject({ to: "bbbbbbbbbbbb", digest: "sha256:bbbbbbbbbbbb" });
+    expect(gitea.getFile).toHaveBeenCalledWith("app-abc123", "k8s/values/dev/values_uat.yaml", "c2");
   });
   it("returns 400, not 500, for a body that is not JSON", async () => {
     expect((await setup({ uat: "bbbbbbbbbbbb", prd: "" }).post("/app/app-abc123/promote", "{not json")).status).toBe(400);
@@ -106,8 +122,8 @@ describe("POST /app/{id}/promote", () => {
   it("returns 409 when prod already has the tag", async () => {
     expect((await setup({ uat: "bbbbbbbbbbbb", prd: "bbbbbbbbbbbb" }).post("/app/app-abc123/promote", {})).status).toBe(409);
   });
-  it("returns 404 and commits nothing when the image does not exist", async () => {
-    const { post, gitea } = setup({ uat: "bbbbbbbbbbbb", prd: "" }, { imageExists: vi.fn(async () => false) });
+  it("returns 404 and commits nothing for a tag UAT never ran", async () => {
+    const { post, gitea } = setup({ uat: "cccccccccccc", prd: "" });
     expect((await post("/app/app-abc123/promote", { tag: "dddddddddddd" })).status).toBe(404);
     expect(gitea.putFile).not.toHaveBeenCalled();
   });
@@ -128,17 +144,35 @@ describe("POST /hooks/gitea", () => {
     const { post, kube } = setup({ uat: "", prd: "" });
     const res = await post("/hooks/gitea", event, { "X-Gitea-Event": "repository", "X-Gitea-Signature": sig });
     expect(res.status).toBe(202);
-    await vi.waitFor(() => expect(kube.refreshApplicationSet).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(kube.refreshApplicationSets).toHaveBeenCalledTimes(1));
   });
   it("rejects a bad signature and does nothing", async () => {
     const { post, kube } = setup({ uat: "", prd: "" });
     expect((await post("/hooks/gitea", event, { "X-Gitea-Event": "repository", "X-Gitea-Signature": "00" })).status).toBe(401);
-    expect(kube.refreshApplicationSet).not.toHaveBeenCalled();
+    expect(kube.refreshApplicationSets).not.toHaveBeenCalled();
   });
   it("ignores other events", async () => {
     const { post, kube } = setup({ uat: "", prd: "" });
     expect((await post("/hooks/gitea", event, { "X-Gitea-Event": "push", "X-Gitea-Signature": sig })).status).toBe(200);
-    expect(kube.refreshApplicationSet).not.toHaveBeenCalled();
+    expect(kube.refreshApplicationSets).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /app/{id}", () => {
+  it("reports tag and digest per environment, and whether there is something to promote", async () => {
+    const body = await (await setup({ uat: "bbbbbbbbbbbb", prd: "aaaaaaaaaaaa" }).app.request("/app/app-abc123")).json();
+    expect(body.uat).toMatchObject({ namespace: "app-abc123-uat", tag: "bbbbbbbbbbbb", digest: "sha256:bbbbbbbbbbbb" });
+    expect(body.prd).toMatchObject({ namespace: "app-abc123-prd", tag: "aaaaaaaaaaaa" });
+    expect(body.promotable).toBe(true);
+  });
+});
+
+describe("GET /metrics", () => {
+  it("exposes how often the reconcile loop had to do a webhook's job", async () => {
+    const text = await (await setup({ uat: "", prd: "" }).app.request("/metrics")).text();
+    expect(text).toContain('app_factory_reconcile_heals_total{kind="missing_applications"} 1');
+    expect(text).toContain('app_factory_reconcile_heals_total{kind="stale_application"} 2');
+    expect(text).toContain("app_factory_reconcile_runs_total 3");
   });
 });
 

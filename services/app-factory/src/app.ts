@@ -6,7 +6,8 @@ import { Gitea, GiteaError, type RepoSummary } from "./gitea.js";
 import { APP_ID_PATTERN, isValidDisplayName, mintAppId } from "./ids.js";
 import { Kube } from "./kube.js";
 import { decidePromotion } from "./promote.js";
-import { readTag, writeTag } from "./values.js";
+import { Reconciler, renderMetrics } from "./reconcile.js";
+import { readImage, writeImage, type Image } from "./values.js";
 import { createdRepoName, isValidSignature } from "./webhook.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -30,7 +31,8 @@ const AppSummarySchema = z
 const EnvStatusSchema = z
   .object({
     namespace: z.string().openapi({ example: "app-k3f9x2-uat" }),
-    tag: z.string().openapi({ description: "image.newTag in the values file. Empty means nothing is deployed.", example: "a0ab6e1a5597" }),
+    tag: z.string().openapi({ description: "image.newTag in the values file: the commit the image was built from. Empty means nothing is deployed.", example: "a0ab6e1a5597" }),
+    digest: z.string().openapi({ description: "image.digest in the values file: the exact image the environment runs.", example: "sha256:9797…5395" }),
     argo: z
       .object({ sync: z.string(), health: z.string(), images: z.array(z.string()) })
       .nullable()
@@ -73,7 +75,10 @@ const PromoteSchema = z
       .string()
       .regex(/^[a-f0-9]{12}$/)
       .optional()
-      .openapi({ description: "The tag you tested. Leave out to promote whatever UAT runs right now.", example: "a0ab6e1a5597" }),
+      .openapi({
+        description: "The tag you tested. It must be one UAT ran. Leave out to promote whatever UAT runs right now.",
+        example: "a0ab6e1a5597",
+      }),
   })
   .openapi("Promote");
 
@@ -82,6 +87,7 @@ const PromotedSchema = z
     id: z.string(),
     from: z.string().openapi({ description: "What prod ran before. Empty if nothing." }),
     to: z.string(),
+    digest: z.string().openapi({ description: "The exact image prod now runs: the one UAT ran under that tag." }),
     commit: z.string(),
   })
   .openapi("Promoted");
@@ -93,7 +99,7 @@ const json = <T extends z.ZodType>(schema: T, description: string) => ({
 const errorResponse = (description: string) => json(ErrorSchema, description);
 
 // ---------------------------------------------------------------- app
-export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(cfg)) {
+export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(cfg), reconciler = new Reconciler(cfg, gitea, kube)) {
   const app = new OpenAPIHono({
     defaultHook: (result, c) => {
       if (!result.success) {
@@ -118,6 +124,21 @@ export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(c
     const file = await gitea.getFile(id, VALUES_PATHS[env]);
     if (!file) throw new GiteaError(404, `${VALUES_PATHS[env]} is missing in ${id}`);
     return file;
+  }
+
+  /**
+   * The image UAT ran under `tag`, from the history of the UAT values file (newest 50
+   * changes). Null if UAT never ran it. The registry is deliberately not asked: a tag
+   * there can be pushed over, the history cannot.
+   */
+  async function imageUatRan(id: string, tag: string): Promise<Image | null> {
+    for (const sha of await gitea.fileCommits(id, VALUES_PATHS.uat, 50)) {
+      const file = await gitea.getFile(id, VALUES_PATHS.uat, sha);
+      if (!file) continue;
+      const image = readImage(file.content);
+      if (image.tag === tag) return image;
+    }
+    return null;
   }
 
   /** Waits until a freshly generated repo has its content. Generation is not instant. */
@@ -211,14 +232,15 @@ export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(c
         kube.applicationStatus(ns.prd),
         gitea.latestRun(id),
       ]);
-      const uatTag = uatFile ? readTag(uatFile.content) : "";
-      const prdTag = prdFile ? readTag(prdFile.content) : "";
+      const none: Image = { tag: "", digest: "" };
+      const uat = uatFile ? readImage(uatFile.content) : none;
+      const prd = prdFile ? readImage(prdFile.content) : none;
       return c.json(
         {
           ...summary(repo),
-          uat: { namespace: ns.uat, tag: uatTag, argo: uatArgo },
-          prd: { namespace: ns.prd, tag: prdTag, argo: prdArgo },
-          promotable: uatTag !== "" && uatTag !== prdTag,
+          uat: { namespace: ns.uat, ...uat, argo: uatArgo },
+          prd: { namespace: ns.prd, ...prd, argo: prdArgo },
+          promotable: uat.tag !== "" && (uat.tag !== prd.tag || uat.digest !== prd.digest),
           latestRun,
         },
         200,
@@ -255,13 +277,14 @@ export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(c
       tags: ["Apps"],
       summary: "Promote to prod",
       description:
-        "Sets prod to an image that already exists; nothing is rebuilt. Send the `tag` you tested: " +
-        "without it, prod gets whatever UAT runs at this moment, which may be newer than what you tested.",
+        "Sets prod to an image UAT ran; nothing is rebuilt. Send the `tag` you tested: " +
+        "without it, prod gets whatever UAT runs at this moment, which may be newer than what you tested. " +
+        "Prod is pinned to the image's digest as UAT ran it, so it is the same image even if the tag was pushed over since.",
       request: { params: IdParam, body: { required: false, content: { "application/json": { schema: PromoteSchema } } } },
       responses: {
         200: json(PromotedSchema, "Prod was set to the tag."),
         400: errorResponse("The request is not valid."),
-        404: errorResponse("No such app, or no image with that tag."),
+        404: errorResponse("No such app, or UAT never ran that tag."),
         409: errorResponse("Nothing to promote: UAT is empty, prod already has the tag, or another promotion won the race."),
       },
     }),
@@ -271,20 +294,23 @@ export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(c
       if (!(await gitea.getRepo(id))) return c.json({ error: "not_found", message: `No app ${id}.` }, 404);
 
       const [uatFile, prdFile] = await Promise.all([readValues(id, "uat"), readValues(id, "prd")]);
-      const decision = decidePromotion({ uatTag: readTag(uatFile.content), prdTag: readTag(prdFile.content), requestedTag });
-      if (!decision.ok) return c.json({ error: decision.code, message: decision.message }, 409);
-      if (!(await gitea.imageExists(id, decision.tag))) {
-        return c.json({ error: "no_such_image", message: `There is no image ${id}:${decision.tag} in the registry.` }, 404);
+      const uat = readImage(uatFile.content);
+      const prd = readImage(prdFile.content);
+      const fromHistory = requestedTag && requestedTag !== uat.tag ? await imageUatRan(id, requestedTag) : undefined;
+      const decision = decidePromotion({ uat, prd, requestedTag, fromHistory });
+      if (!decision.ok) {
+        return c.json({ error: decision.code, message: decision.message }, decision.code === "never_in_uat" ? 404 : 409);
       }
+      const { image } = decision;
       try {
         const commit = await gitea.putFile(
           id,
           VALUES_PATHS.prd,
-          writeTag(prdFile.content, decision.tag),
+          writeImage(prdFile.content, image),
           prdFile.sha,
-          `Promote ${decision.tag} to prd`,
+          `Promote ${image.tag} to prd\n\nImage: ${image.digest || "(no digest recorded)"}`,
         );
-        return c.json({ id, from: decision.from, to: decision.tag, commit }, 200);
+        return c.json({ id, from: decision.from.tag, to: image.tag, digest: image.digest, commit }, 200);
       } catch (err) {
         // The file changed between our read and our write: someone else promoted.
         if (err instanceof GiteaError && (err.status === 409 || err.status === 422)) {
@@ -308,13 +334,14 @@ export function createApp(cfg: Config, gitea = new Gitea(cfg), kube = new Kube(c
     // files exist would find nothing, so wait for them first.
     void (async () => {
       const ready = await waitForValues(repo, 30_000);
-      await kube.refreshApplicationSet();
+      await kube.refreshApplicationSets();
       console.log(`new repo ${repo}: asked Argo CD to scan${ready ? "" : " (values files not seen yet)"}`);
     })().catch((err) => console.error(`new repo ${repo}: could not ask Argo CD to scan`, err));
     return c.json({ status: "accepted", repo }, 202);
   });
 
   app.get("/healthz", (c) => c.json({ status: "ok" }));
+  app.get("/metrics", (c) => c.text(renderMetrics(reconciler.stats)));
 
   // ---- docs
   app.doc("/openapi.json", {

@@ -1,8 +1,5 @@
-# Builds the app into a container image, pushes it to the Gitea registry, and deploys
-# it to UAT by committing the new tag to k8s/values/dev/values_uat.yaml.
-#
-# The image tag is the last commit that changed anything outside k8s/, so a commit that
-# only changes deployment values never produces a new image.
+# Builds this app and deploys it to UAT. The pipeline itself is shared by all apps and
+# lives in platform/pipelines; this file only says when to run it.
 name: build
 
 on:
@@ -15,40 +12,7 @@ concurrency:
   group: build-${{ github.repository }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-
 jobs:
   build:
-    runs-on: lab
-    env:
-      SERVER_URL: ${{ github.server_url }}
-      REPO: ${{ github.repository }}
-      JOB_TOKEN: ${{ github.token }}
-      REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
-      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
-    steps:
-      - name: Check out main with full history
-        run: |
-          host="${SERVER_URL#*://}"
-          # The workspace volume belongs to another user id than the job's.
-          git config --global --add safe.directory "$PWD"
-          git init --quiet --initial-branch=main .
-          git remote add origin "${SERVER_URL%%://*}://x-access-token:${JOB_TOKEN}@${host}/${REPO}.git"
-          git fetch --quiet origin main
-          git checkout --quiet -B main origin/main
-
-      - name: Work out the image tag
-        run: |
-          tag=$(git log -1 --format=%H -- . ':(exclude)k8s' | cut -c1-12)
-          host="${SERVER_URL#*://}"
-          echo "TAG=${tag}" >> "$GITHUB_ENV"
-          echo "REGISTRY=${host}" >> "$GITHUB_ENV"
-          echo "IMAGE=${host}/${REPO}" >> "$GITHUB_ENV"
-          echo "Image: ${host}/${REPO}:${tag}"
-
-      - name: Build and push (skipped if the image already exists)
-        run: ci/build-image.sh
-
-      - name: Deploy to UAT
-        run: ci/set-tag.sh uat
+    uses: platform/pipelines/.gitea/workflows/build-app.yaml@main
+    secrets: inherit

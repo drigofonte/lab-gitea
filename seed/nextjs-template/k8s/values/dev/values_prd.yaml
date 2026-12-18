@@ -1,5 +1,6 @@
 # Deployment values for the prd environment. Argo CD applies this file to namespace
-# ${REPO_NAME}-prd. Changing image.newTag rolls that namespace to that image.
+# ${REPO_NAME}-prd. The pipeline (uat) and the App Factory (prd) set image.newTag and
+# image.digest; the namespace runs exactly that digest.
 app:
   id: ${REPO_NAME}
   displayName: "${REPO_DESCRIPTION}"
@@ -7,3 +8,4 @@ app:
 image:
   repository: gitea.localtest.me:30080/${REPO_OWNER}/${REPO_NAME}
   newTag: ""
+  digest: ""

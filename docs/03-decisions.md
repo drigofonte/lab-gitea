@@ -43,15 +43,14 @@ containerd.
 - **Product:** an OpenShift Route with a real certificate. The CoreDNS rewrite and the
   containerd `hosts.toml` are lab-only and disappear.
 
-### D4. Shared platform chart, Argo CD multi-source (Rodrigo)
+### D4. Shared platform charts, Argo CD multi-source (Rodrigo)
 
-The chart is in `platform/app-chart`. Each Application takes the chart from there and
-the values file from the app repo through a `ref: values` source.
+The charts are in `platform/charts`. Each app Application takes the `app` chart from
+there and the values file from the app repo through a `ref: values` source.
 
 - App teams control values, not manifests. A chart fix reaches every app.
 - Multi-source is no longer marked beta and supports rollback *(researched)*.
-- Both environments track the chart's `main` in the lab. The ApplicationSet already
-  carries a per-environment `chartRevision` so prod can pin a tag (C7).
+- UAT follows the charts' `main`; prod runs a released tag (D15).
 
 ### D5. Rootless, daemonless builds (Rodrigo): BuildKit rootless in job pods
 
@@ -67,8 +66,8 @@ No Docker daemon and no privileged pod. Built and working.
   steps remove the dependency on github.com and on Node in the job image.
 - **Plain manifests, not the official Helm chart**, which assumes Docker-in-Docker.
 - Kaniko is not used: Google archived it in June 2025 *(researched)*.
-- The build is one script in the template (`ci/build-image.sh`), so the builder can be
-  swapped without touching the rest of the pipeline.
+- The build is one step of the shared pipeline (D14), so the builder can be swapped in
+  one place for every app.
 - **Product:** the remaining OpenShift question is an SCC that allows an unconfined
   seccomp profile for the CI service account. As researched: user namespaces are GA
   from OpenShift 4.20, which ships a `nested-container` SCC meant for this; Buildah is
@@ -101,8 +100,8 @@ Rodrigo asked for this on 2026-12-17 so that nothing waits on a poll.
 - The receiver waits for both values files to exist before it asks for the scan. The
   "created" event can arrive before the template's content is in the repo, and a scan
   that runs too early finds nothing.
-- Polling stays as a backstop: ApplicationSet every 5 minutes, Argo CD's default
-  3 minutes for repos. A lost webhook delays things; it does not lose them.
+- When a webhook is lost, app-factory's reconcile loop catches it within about a
+  minute (D17). Behind that, Argo CD still polls.
 - Selection is by `pathsExist` on the two values files. Repo topics cannot be used:
   for Gitea, Argo CD fills `labels` from issue labels, not topics *(researched)*.
 - **Product:** the same two webhooks. Each refresh scans the whole org, so with
@@ -145,15 +144,100 @@ Pinned in one file (`versions.env`). As built on 2026-12-17:
 | Gitea Helm chart | 12.7.0 with the image tag overridden | The stable chart ships Gitea 1.27.0. The override works. |
 | Gitea Runner | 6.2.1 | Renamed from `act_runner`. Deployed with plain manifests. |
 | BuildKit | 0.29.0 rootless | Base of the CI job image. |
+| Charts | 0.2.0 | `tenant` and `app`, released together as tag `v0.2.0`. |
 | Argo CD | 3.6.6, chart `argo-cd` 10.20.12 | |
 
 Gitea's chart defaults to a clustered PostgreSQL and Valkey. The lab turns both off
 and uses SQLite and in-memory cache with one replica.
 
+### D13. Environments run a digest, not a tag (Rodrigo, 2026-12-18)
+
+The pipeline writes the image's digest next to `newTag`; the chart deploys
+`repository@digest`; promotion copies the digest UAT ran.
+
+- "The same image" is now literally true: the test checks the running container's
+  image ID in UAT and prod.
+- The shared registry credential (C5) can no longer change what runs. The test pushes
+  another image over a tag and then promotes that tag; prod gets the original.
+- **The digest always comes from git, never from the registry.** For an older tag,
+  the service reads it from the history of `values_uat.yaml`. That also answers Q11:
+  only what UAT actually ran can be promoted.
+- **Gitea's registry deletes an image when its only tag is pushed over.** Found by the
+  test: after the overwrite, the original digest answered 404, so a pod pinned to it
+  could not have been pulled on another node. The pipeline now also stores each image
+  under its digest, which keeps it. Someone holding the credential can still delete
+  images outright; that needs registry permissions or retention rules, not pinning.
+- `newTag` stays, as the label people read and the tag the registry shows.
+
+### D14. One shared pipeline, called by every app (Rodrigo, 2026-12-18)
+
+`platform/pipelines` holds the pipeline; an app's `build.yaml` is triggers plus a
+`uses:` line with `secrets: inherit`.
+
+- Tried first as a spike, then adopted: Gitea runs a workflow from another org's repo,
+  passes org secrets through, and the job token is still the calling repo's (so the
+  values commit works and starts no run). The pipelines repo can have Actions off.
+- A pipeline fix is one commit and reaches every app on its next run.
+- Apps follow `@main`. A product would more likely follow a moving major tag (`@v1`)
+  so that a pipeline change can be tried on a few apps first.
+- **What it does not give:** enforcement. A team can edit its own `build.yaml`, add
+  jobs, and read the org's registry secret from them. D13 is what makes that harmless
+  for other apps' deployments. I said earlier that a shared pipeline would fix the
+  secret exposure; it does not.
+
+### D15. Prod runs a released charts version (Rodrigo, 2026-12-18)
+
+UAT environments follow `main` of `platform/charts`; prod environments run a git tag.
+
+- A chart change is tried by every app's UAT at once and reaches no prod until someone
+  releases it and moves the pin. Tested: `test/platform/chart-pinning.sh`.
+- The pin is one line in `versions.env`, so it is in git and reviewable.
+- Both charts share one version and one tag. Two version streams for two small charts
+  maintained by one team would be bookkeeping without benefit.
+- One pin for all apps. A per-app pin would allow canary releases of chart changes,
+  at the cost of the pin living in each app's values.
+- **Product:** the same idea; where the pin lives depends on how the platform config
+  is managed there.
+
+### D16. The namespace and its baseline are a separate chart and project (Rodrigo, 2026-12-18)
+
+The `tenant` chart owns the namespace: Pod Security `restricted`, quota, default
+limits, default-deny network policy, team role binding. It is deployed by project
+`tenants`. Project `apps` may not create a namespace or any of the baseline kinds.
+
+- An app's values can never loosen its own quota or network policy, even if the app
+  chart one day lets values add manifests.
+- The app's Application has no `CreateNamespace`, so it cannot run before the
+  baseline exists. The cost is a failed first sync that is retried; measured, both
+  were Healthy within a few seconds of each other.
+- Network policy is enforced on kind (checked: a pod in another namespace cannot reach
+  the app; the app cannot reach the internet or Gitea).
+- The role binding names a group `<id>-team`. The lab has no identity provider, so it
+  proves the object is created, not that access works.
+- **Product:** on OpenShift this is where SCCs, egress rules for real dependencies and
+  the route's ingress label would go. Quota sizes are placeholders (Q10).
+
+### D17. app-factory reconciles what webhooks may have lost (Rodrigo, 2026-12-18)
+
+Every 60 seconds the service compares Gitea with Argo CD and nudges Argo CD where it
+is behind.
+
+- Measured with all webhooks switched off: namespaces for a new app after 9 to 45
+  seconds, a values commit applied after 23 to 30 seconds. Argo CD's own polling took 315
+  seconds for the same commit.
+- It nudges, it does not deploy: one annotation on an ApplicationSet or Application.
+- Cheap when idle: one list call to Gitea, one to Kubernetes, one repo lookup. It
+  looks up a repo's newest commit only for repos pushed to in the last 30 minutes.
+- Every action increments a counter exposed at `/metrics`. Gitea has no API for
+  failed webhook deliveries, so that counter is how a broken webhook is noticed.
+- It needs `patch` on Applications in `argocd`, which is more than the service had.
+- **Product:** with several replicas of the service, each would run the loop; the
+  nudges are idempotent, so that is wasteful, not harmful.
+
 ## Challenges to the brief
 
 These are places where the setup as described has a weakness. None blocks the lab.
-Each has a recommendation.
+Each has a recommendation; C3, C7 and C9 have since been addressed, and C5 mitigated.
 
 ### C1. Source and deployment state live in the same repo
 
@@ -172,12 +256,10 @@ rejected. The product will want branch protection. Then either the bot is allowe
 bypass it for `k8s/values/**`, or C1's separate repo is the fix. Whether the job token
 can be given a bypass is unverified.
 
-### C3. A tag is not an image
+### C3. A tag is not an image (addressed by D13)
 
-"Promote the same image" is true only while nobody pushes over the tag. Anything with
-package write on `apps` can. Recommendation for the product: record the digest next to
-`newTag` at build time and deploy by digest. The lab deploys by tag and the chart
-accepts an optional `image.digest` so the path is there.
+"Promote the same image" was true only while nobody pushed over the tag. Environments
+now run a digest taken from git history.
 
 ### C4. UAT can move between testing and promoting
 
@@ -185,17 +267,16 @@ A user tests build A, a developer pushes, UAT becomes build B, the user clicks
 promote. Promoting "whatever UAT has now" ships B untested. The promote endpoint
 therefore accepts the tag the caller tested. A product UI should always send it.
 
-### C5. One registry credential for all apps
+### C5. One registry credential for all apps (mitigated by D13, not removed)
 
-`ci-bot`'s token is an org secret, and every app's pipeline can read it. The pipeline
-file is in the app repo, so an app team can edit it. Any app can therefore overwrite
-any other app's image. This exists because the job token cannot push packages
-(upstream fixes are open but not merged).
+`ci-bot`'s token is an org secret, and every app's pipeline can read it, including
+jobs a team adds to its own `build.yaml`. It exists because the job token cannot push
+packages (upstream fixes are open but not merged).
 
-Options for the product: a token per app, created by app-factory at provisioning and
-stored as a repo secret, which still has org-wide package scope in Gitea; deploying by
-digest (C3), which makes overwriting harmless; or moving the build into a pipeline the
-app team cannot edit (C9). Digest pinning is the cheap one.
+With D13 it can no longer change what any environment runs. What it can still do:
+push junk images, fill the registry, and delete other apps' images, which would stop
+their pods from being pulled on a new node. Closing that needs per-app registry
+permissions, which Gitea's package scopes do not offer below org level today.
 
 ### C6. Runner isolation and capacity
 
@@ -203,11 +284,9 @@ In host mode all jobs share one filesystem and one job runs at a time. Job pods 
 isolation. Capacity in the product needs several runners or autoscaling, which the lab
 does not explore.
 
-### C7. A chart change reaches prod immediately
+### C7. A chart change reaches prod immediately (addressed by D15)
 
-With both environments on the chart's `main`, a chart bug is a prod incident for every
-app at once. The ApplicationSet has `chartRevision` per environment; the product
-should pin prod to a chart tag and promote chart versions like app versions.
+Prod is pinned to a released charts tag.
 
 ### C8. app-factory has no authentication
 
@@ -215,12 +294,10 @@ Anyone who can reach it can create repos and promote to prod. Acceptable on loca
 The product needs caller identity (OIDC), authorisation per app, and the caller's name
 in the promotion commit.
 
-### C9. Every app owns a copy of the pipeline
+### C9. Every app owns a copy of the pipeline (addressed by D14)
 
-A pipeline fix has to be made in every repo, and teams can change their copy. Gitea
-Actions supports reusable workflows; whether a workflow in `platform` can be called
-from `apps` repos with this runner setup is not yet checked (phase 6). If it can, the
-template's pipeline becomes three lines that call the platform's.
+The pipeline is shared. Apps still own a 20-line caller they can edit; see D14 for
+what that does and does not prevent.
 
 ### C10. Prod auto-syncs
 

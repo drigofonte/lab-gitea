@@ -17,7 +17,10 @@ export interface RepoSummary {
   name: string;
   description: string;
   htmlUrl: string;
+  cloneUrl: string;
   createdAt: string;
+  /** Changes on every push. */
+  updatedAt: string;
 }
 export interface RunSummary {
   id: number;
@@ -50,7 +53,14 @@ export class Gitea {
   }
 
   private toSummary(r: any): RepoSummary {
-    return { name: r.name, description: r.description ?? "", htmlUrl: r.html_url, createdAt: r.created_at };
+    return {
+      name: r.name,
+      description: r.description ?? "",
+      htmlUrl: r.html_url,
+      cloneUrl: r.clone_url,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
   }
 
   /** Creates apps/<name> from the template. Throws GiteaError 409 if the name is taken. */
@@ -82,8 +92,9 @@ export class Gitea {
     }
   }
 
-  async getFile(repo: string, path: string): Promise<RepoFile | null> {
-    const res = await this.call("GET", `/repos/${this.cfg.appsOrg}/${repo}/contents/${path}?ref=main`);
+  /** Reads a file of an app repo at `ref` (a branch or a commit). Null if it is not there. */
+  async getFile(repo: string, path: string, ref = "main"): Promise<RepoFile | null> {
+    const res = await this.call("GET", `/repos/${this.cfg.appsOrg}/${repo}/contents/${path}?ref=${ref}`);
     if (res.status === 404) return null;
     if (!res.ok) throw new GiteaError(res.status, `Gitea file read failed: ${res.status}`);
     const file = (await res.json()) as { content: string; sha: string };
@@ -123,14 +134,36 @@ export class Gitea {
     };
   }
 
-  /** True if the container image apps/<repo>:<tag> is in the registry. */
-  async imageExists(repo: string, tag: string): Promise<boolean> {
-    const res = await this.call(
+  /** Commits that changed `path` in an app repo, newest first. */
+  async fileCommits(repo: string, path: string, limit: number): Promise<string[]> {
+    const out = await this.json<any[]>(
       "GET",
-      `/packages/${this.cfg.appsOrg}/container/${encodeURIComponent(repo)}/${encodeURIComponent(tag)}`,
+      `/repos/${this.cfg.appsOrg}/${repo}/commits?path=${encodeURIComponent(path)}&limit=${limit}&stat=false&verification=false&files=false`,
     );
-    if (res.status === 404) return false;
-    if (!res.ok) throw new GiteaError(res.status, `Gitea package lookup failed: ${res.status}`);
-    return true;
+    return out.map((c) => c.sha as string);
+  }
+
+  /** The commit `main` points at, for any repo given as owner/name. Null if there is none. */
+  async headOf(ownerAndRepo: string): Promise<string | null> {
+    const res = await this.call("GET", `/repos/${ownerAndRepo}/branches/main`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new GiteaError(res.status, `Gitea branch lookup failed: ${res.status}`);
+    return ((await res.json()) as any).commit.id as string;
+  }
+
+  /** When a repo given as owner/name was last pushed to. Null if there is no such repo. */
+  async repoUpdatedAt(ownerAndRepo: string): Promise<string | null> {
+    const res = await this.call("GET", `/repos/${ownerAndRepo}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new GiteaError(res.status, `Gitea repo lookup failed: ${res.status}`);
+    return ((await res.json()) as any).updated_at as string;
+  }
+
+  get appsOrg(): string {
+    return this.cfg.appsOrg;
+  }
+  /** Clone URL of a repo given as owner/name, as Argo CD writes it in an Application. */
+  repoUrl(ownerAndRepo: string): string {
+    return `${this.cfg.giteaUrl}/${ownerAndRepo}.git`;
   }
 }

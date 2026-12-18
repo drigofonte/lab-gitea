@@ -76,3 +76,103 @@ building the real thing, on a cluster that was later deleted and rebuilt clean.
   `helm upgrade` (seen once, with Helm 4). A clean install is not affected.
 - Image pulls from the node work because `*.localtest.me` resolves through public DNS.
   The lab needs an internet connection for that, and for pulling base images.
+
+---
+
+# Second round, 2026-12-18
+
+Five improvements were built on the running lab, then the cluster was deleted and
+everything rebuilt and tested from nothing: digest pinning, a shared pipeline, chart
+pinning for prod, recovery from lost webhooks, and a namespace baseline. The
+end-to-end test was rewritten so it can run outside this repo (see `08-e2e-in-ado.md`).
+
+## Result
+
+All on a cluster rebuilt from nothing (`make down`, `make up`):
+
+| Check | Result |
+|---|---|
+| `make up` from nothing | 5 min 45 s (3 min 5 s the day before; the difference is image pulls) |
+| `make up` again | 14 s, nothing changed |
+| `make test` (unit tests of the service) | 62 passed |
+| `make e2e` | 42 checks passed, three runs: 218 s on the fresh cluster, then 117 s and 94 s with a warm build cache. Each removed its app afterwards (checked once by hand: repo, Applications, namespaces and images gone). |
+| `make test-platform`, lost webhooks | passed twice. With all webhooks off: namespaces after 9 to 45 s, a values commit applied after 23 to 30 s. |
+| `make test-platform`, chart pinning | passed twice. Chart change in UAT after 1 s; prod unchanged until the pin moved, then 1 s. |
+| `make demo` | failed on its first run on the rebuilt cluster, because the lost-webhook test before it had damaged a webhook (finding 8 below). After the fix: platform tests, then `make e2e`, then `make demo`, all passed, namespaces created within 1 s. |
+
+The service's metrics after those runs: 15 reconcile passes, 0 errors, 4 heals of each
+kind, all of them caused by the tests.
+
+## What was found on the way
+
+1. **Gitea's registry deletes an image when its only tag is pushed over.** The new
+   test pushes a different image over an existing tag and then asks the registry for
+   the original by digest: 404. Digest pinning alone would have kept prod from running
+   the wrong image but left it unable to pull the right one on a new node. The
+   pipeline now also stores each image under its digest; with that, the original
+   survives and the check passes.
+
+2. **A shared pipeline across orgs works** (the check left open as C9): `uses:` a
+   workflow in `platform/pipelines` from a repo in `apps`, with `secrets: inherit`.
+   The job token is still the calling repo's, so the values commit works and starts
+   no run. The pipelines repo can have Actions switched off. A run now shows two jobs,
+   the caller and the called one; only the second has a log.
+
+3. **A shared pipeline does not hide the registry secret.** A team can add its own
+   jobs to its `build.yaml`, and those can read it. I had said the shared pipeline
+   would fix that; it does not. Digest pinning is what limits the damage.
+
+4. **The reconcile loop had a bug that unit tests missed.** Argo CD writes an app
+   repo's URL without `.git`; Gitea's clone URL has it. The loop compared them as
+   text, so it never saw a missed push. `test/platform/self-heal.sh` caught it: UAT
+   only caught up through Argo CD's slow poll. Fixed, and the unit test fixture now
+   uses the URLs as the cluster really has them.
+
+5. **Network policy is enforced on kind.** Checked by hand: a pod in another
+   namespace cannot reach an app's Service; an app's pod cannot reach the internet or
+   Gitea; traffic inside the namespace works.
+
+6. **The app chart's pods pass Pod Security `restricted` unchanged.**
+
+7. **YAML anchors do not cross `---`** in a multi-document file, so the two
+   ApplicationSets repeat their generators.
+
+8. **Switching a Gitea webhook off and on through the API can change what it listens
+   to.** A `PATCH` with only `active` reset the hook's events to `push`. My
+   lost-webhook test did exactly that, so after it ran, the "repository created"
+   webhook never fired again. Nothing visibly broke, because the reconcile loop covered
+   for it; the end-to-end test's 20-second limit on namespace creation is what caught
+   it, on the rebuilt cluster. The test now sends the events back and checks the
+   webhooks are as it found them, and `make seed` repairs a webhook whose events or
+   active flag have drifted. The lesson for the product is the pair: the loop hides a
+   dead webhook, so the heal counter has to be watched.
+
+## What changed in the layout
+
+- `seed/app-chart` became `seed/charts/app`, next to the new `seed/charts/tenant`;
+  the Gitea repo is `platform/charts`.
+- New repo `platform/pipelines` (`seed/pipelines`). The template's `ci/` scripts are
+  gone; their logic is in the shared pipeline.
+- Values files gained `image.digest`.
+- Argo CD has a second project and ApplicationSet (`tenants`). The `apps` project
+  lost the right to create namespaces.
+- app-factory: promotion takes the digest from the history of the UAT values file and
+  no longer asks the registry; a reconcile loop and `/metrics` were added. Its Role
+  gained `patch` on Applications. `factory-bot` no longer has `read:package`.
+- New Gitea user `e2e-bot` for the test; a third webhook (`platform` pushes to Argo CD).
+- `make e2e`, `make test-platform`, `make chart-release`, `make chart-promote`.
+
+## Not done or not verified in this round
+
+- **Nothing was run in Azure DevOps.** `test/azure-pipelines.example.yml` is an
+  untested example.
+- **The team role binding is created but not exercised**: the lab has no identity
+  provider, so the group has no members.
+- **Quota sizes are placeholders** and no app was pushed against them.
+- **The reconcile loop was tested for app repos, not for a missed chart push.** That
+  path is covered by a unit test only.
+- **`make chart-promote` was not run end to end**; the test moves the pin the same
+  way but through an override, so that `versions.env` is not edited by a test.
+- **Apps follow the shared pipeline at `@main`**; a staged rollout through a moving
+  tag was not built.
+- Branch protection (C2) is still untested.

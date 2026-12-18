@@ -1,5 +1,9 @@
 # What to carry back to the product
 
+Sections 1 to 3 were written after the first build on 2026-12-17. "Added on 2026-12-18"
+at the end covers what the second round changed or found; where the two disagree, the
+later one holds.
+
 Written after the lab was built and tested on 2026-12-17. Everything here was observed
 on the lab unless it says "not tested".
 
@@ -89,13 +93,13 @@ mechanism has no built-in waits, not what a loaded cluster will do.
 | SQLite, in-memory cache, one replica of everything | PostgreSQL, external cache, sized replicas |
 | app-factory has no authentication | OIDC, per-app authorisation, the caller's name in the promotion commit |
 | Images deployed by tag | By digest (the chart already accepts `image.digest`) |
-| Both environments track the chart's `main` | Prod pinned to a chart tag (`chartRevision` is already per environment) |
 | Bootstrap by shell script | However the platform is managed today |
 | One runner, two jobs at a time | Several runners or autoscaling |
 
 ## Still open
 
-From `05-open-questions.md`, none were answered by building. Three matter most before
+From `05-open-questions.md`, none were answered by the first build (the second
+answered Q11). Three matter most before
 copying this design:
 
 - **Q8 / C1 / C2: values in the app repo.** It works, including the loop guards. It
@@ -104,8 +108,50 @@ copying this design:
   whole SCC story or whether user namespaces are available to do better.
 - **Q7: scale.** Every new repo triggers a scan of the whole org.
 
-A lost Argo CD webhook cost about 5 minutes in one test (the poll is set to 3), so
-webhook delivery is worth monitoring.
+A lost Argo CD webhook cost about 5 minutes in one test (the poll is set to 3). That
+is now caught within about a minute; see the end of this file.
 
-Not tested in the lab, and worth a day each: branch protection against the pipeline's commit, a shared pipeline through a reusable
-workflow (C9), and concurrent builds of many apps.
+Not tested in the lab, and worth a day each: branch protection against the pipeline's
+commit, and concurrent builds of many apps.
+
+## Added on 2026-12-18
+
+Five of the weaknesses above were built out and tested. Details and reasons are in
+`03-decisions.md`, D13 to D17.
+
+| Was | Now | Worth carrying back? |
+|---|---|---|
+| Environments ran a tag | They run a digest taken from git; promotion copies the digest UAT ran (D13) | Yes, first. It is small and it is what makes "same image" true. |
+| Each app owned a copy of the pipeline | One shared pipeline in `platform/pipelines`, called by a 20-line file (D14) | Yes. It is central patching, not enforcement. |
+| A chart change reached prod at once | Prod runs a released charts tag; UAT follows `main` (D15) | Yes. |
+| A lost webhook cost about 5 minutes and nobody knew | The service reconciles every 60 s and counts each time it had to (D17) | Yes, and alert on the counter. |
+| Namespaces were empty shells | Quota, default limits, default-deny network policy, restricted pods, team binding, owned by a separate Argo CD project (D16) | The structure yes; the numbers and rules are placeholders. |
+
+Three findings from this round that are not obvious from the design:
+
+- **Gitea's registry deletes an image when its only tag is pushed over.** Pinning to
+  a digest is not enough on its own: the pipeline must also store the image under its
+  digest, or a pinned environment can lose the image it runs. Check how the product's
+  registry behaves before relying on digests there.
+- **A shared pipeline does not protect a shared secret.** Teams can add jobs to their
+  own workflow file and read org secrets from them. What limits the damage is that
+  nothing deploys by tag any more.
+- **Unit tests did not catch a URL mismatch that a test against the real cluster did.**
+  Argo CD and Gitea write the same repo URL differently (with and without `.git`).
+  The lab-only tests under `test/platform/` exist for this kind of thing.
+
+- **The reconcile loop hides a dead webhook.** One of my tests left the "repository
+  created" webhook listening to the wrong event. Apps still got their namespaces,
+  45 to 60 seconds late, and only a timing check noticed. Without an alert on the heal
+  counter, a broken webhook would go unseen for as long as the loop keeps covering.
+
+Measured in this round: with every webhook switched off, a new app's namespaces
+appeared after 9 to 45 seconds and a values commit was applied after 23 to 30 seconds. A
+chart change on `main` reached UAT in 1 second; prod moved 1 second after the pin did.
+
+The test and ADO: see `08-e2e-in-ado.md`. The largest gap it found is in the product,
+not the test: there is no way to remove an app, so the test needs broad rights to
+clean up after itself.
+
+Still not addressed: values live in the app repo (C1, C2), the API has no
+authentication (C8), prod syncs automatically (C10), and nothing has run on OpenShift.

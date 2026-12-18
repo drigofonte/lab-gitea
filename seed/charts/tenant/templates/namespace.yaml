@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    app-factory/app-id: {{ required "app.id is required" .Values.app.id }}
+    app-factory/env: {{ required "app.env is required" .Values.app.env }}
+    # Pods that ask for root, host access or extra capabilities are refused.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

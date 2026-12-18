@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seeds Gitea: orgs, bot accounts and tokens, the chart and template repos, the CI
+# Seeds Gitea: orgs, bot accounts and tokens, the charts, pipelines and template repos, the CI
 # secret, webhooks, and the runner registration token. Idempotent.
 # See docs/02-design.md section 4.
 source "$(dirname "$0")/lib.sh"
@@ -34,10 +34,13 @@ ensure_bot() {
   printf '%s' "$scopes" > "$tokfile.scopes"
   log "token for $name created"
 }
-ensure_bot factory-bot '["write:repository","write:organization","read:user","read:package"]'
+ensure_bot factory-bot '["write:repository","write:organization","read:user"]'
 # read:issue because Argo CD's Gitea scan also lists each repo's issue labels.
 ensure_bot argocd-bot  '["read:repository","read:organization","read:user","read:issue"]'
 ensure_bot ci-bot      '["write:package","read:user"]'
+# The identity the end-to-end test acts as: a developer who pushes to app repos, and
+# the cleaner that removes the test's app afterwards.
+ensure_bot e2e-bot     '["write:repository","write:package","read:organization","read:user"]'
 
 # ---------------------------------------------------------------- teams
 # ensure_team ORG NAME JSON_BODY MEMBER
@@ -52,6 +55,7 @@ ensure_team() {
 }
 owners_id=$(gitea GET /orgs/apps/teams | jq -r '.[] | select(.name=="Owners") | .id')
 gitea PUT "/teams/$owners_id/members/factory-bot" >/dev/null
+gitea PUT "/teams/$owners_id/members/e2e-bot" >/dev/null
 for org in apps platform; do
   ensure_team "$org" readers '{"name":"readers","permission":"read","includes_all_repositories":true,"units":["repo.code"]}' argocd-bot
 done
@@ -84,8 +88,8 @@ push_seed() {
   )
   rm -rf "$tmp"
 }
-# push_seed DIR REPO, then: the template is a template, and neither seed repo runs
-# pipelines itself (generated repos still get Actions enabled).
+# The platform repos. None of them runs pipelines itself (generated app repos still
+# get Actions enabled), and only the Next.js one is a template.
 ensure_seed_repo() {
   if [ "$(gitea_code GET "/repos/platform/$1")" = 404 ]; then
     gitea POST /orgs/platform/repos "{\"name\":\"$1\",\"default_branch\":\"main\",\"private\":false}" >/dev/null
@@ -93,24 +97,35 @@ ensure_seed_repo() {
   fi
   gitea PATCH "/repos/platform/$1" "{\"has_actions\":false,\"template\":$2}" >/dev/null
 }
-ensure_seed_repo app-chart false
+for repo in charts pipelines; do
+  ensure_seed_repo "$repo" false
+  push_seed "$repo" "$repo"
+done
 ensure_seed_repo nextjs-template true
-push_seed app-chart app-chart
 push_seed nextjs-template nextjs-template
 
 # ---------------------------------------------------------------- webhooks (D8)
-# ensure_hook URL SECRET EVENTS_JSON
+# ensure_hook ORG URL SECRET EVENTS_JSON
+# Creates the hook, or puts its events and active flag back if they have drifted.
 ensure_hook() {
-  local url=$1 secret=$2 events=$3
-  if ! gitea GET /orgs/apps/hooks | jq -e ".[] | select(.config.url==\"$url\")" >/dev/null; then
-    gitea POST /orgs/apps/hooks "{\"type\":\"gitea\",\"active\":true,\"events\":$events,\"config\":{\"url\":\"$url\",\"content_type\":\"json\",\"secret\":\"$secret\"}}" >/dev/null
-    log "webhook to $url created"
+  local org=$1 url=$2 secret=$3 events=$4 hook id
+  hook=$(gitea GET "/orgs/$org/hooks" | jq -c --arg url "$url" '[.[] | select(.config.url==$url)][0] // empty')
+  if [ -z "$hook" ]; then
+    gitea POST "/orgs/$org/hooks" "{\"type\":\"gitea\",\"active\":true,\"events\":$events,\"config\":{\"url\":\"$url\",\"content_type\":\"json\",\"secret\":\"$secret\"}}" >/dev/null
+    log "webhook $org -> $url created"
+  elif ! jq -e --argjson events "$events" '.active and (.events | sort) == ($events | sort)' <<<"$hook" >/dev/null; then
+    id=$(jq -r .id <<<"$hook")
+    gitea PATCH "/orgs/$org/hooks/$id" "{\"active\":true,\"events\":$events}" >/dev/null
+    log "webhook $org -> $url repaired (events or active flag had changed)"
   fi
 }
-# push -> Argo CD syncs the changed values at once
-ensure_hook "http://argocd-server.argocd.svc/api/webhook" "$(secret_file webhook-secret-argocd)" '["push"]'
+argocd_hook=http://argocd-server.argocd.svc/api/webhook
+# push to an app repo -> Argo CD syncs the changed values at once
+ensure_hook apps "$argocd_hook" "$(secret_file webhook-secret-argocd)" '["push"]'
+# push to the charts repo -> Argo CD picks up the chart change at once
+ensure_hook platform "$argocd_hook" "$(secret_file webhook-secret-argocd)" '["push"]'
 # repository created -> app-factory asks Argo CD to scan for new repos at once
-ensure_hook "http://app-factory.services.svc/hooks/gitea" "$(secret_file webhook-secret-factory)" '["repository"]'
+ensure_hook apps "http://app-factory.services.svc/hooks/gitea" "$(secret_file webhook-secret-factory)" '["repository"]'
 
 # ---------------------------------------------------------------- cluster secrets
 k -n services create secret generic app-factory \

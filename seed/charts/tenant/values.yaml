@@ -1,0 +1,28 @@
+# Defaults for every environment. env/uat.yaml and env/prd.yaml override them.
+app:
+  id: ""
+  env: ""
+
+# Who may work in the namespace: a group from the identity provider and the built-in
+# ClusterRole it gets. The group defaults to "<app id>-team".
+team:
+  group: ""
+  role: view
+
+quota:
+  pods: "6"
+  requestsCpu: "1"
+  requestsMemory: 1Gi
+  limitsMemory: 2Gi
+
+# What a container gets when it does not say.
+containerDefaults:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 256Mi }
+
+network:
+  # Pods may always resolve DNS and talk to each other inside the namespace.
+  # Everything else is denied unless switched on here.
+  allowEgressToInternet: false
+  # Namespaces carrying this label may call the app (an ingress controller's, say).
+  ingressFromNamespaceLabel: app-factory/ingress

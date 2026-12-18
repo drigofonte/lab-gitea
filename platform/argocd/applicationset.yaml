@@ -1,12 +1,19 @@
-# One Application per app repo and environment.
+# Two ApplicationSets over the same scan of Gitea (the generators are identical on
+# purpose; keep them so). For every app repo and environment:
+#
+#   tenants -> Application <id>-<env>-tenant : the namespace and its baseline
+#   apps    -> Application <id>-<env>        : the app, from the app repo's values file
 #
 # Repos are found by scanning the Gitea org `apps` for repos that hold both values
-# files. The scan runs when app-factory asks for it (on a Gitea "repository created"
-# webhook) and every 5 minutes as a backstop.
+# files. The scan runs when app-factory asks for it (a Gitea "repository created"
+# webhook, or its own reconcile loop) and every 5 minutes as a last resort.
+#
+# ${CHARTS_REVISION_UAT} and ${CHARTS_REVISION_PRD} are filled in by install.sh from
+# versions.env: UAT follows the charts' main, prod runs a released tag.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
-  name: apps
+  name: tenants
   namespace: argocd
 spec:
   goTemplate: true
@@ -33,21 +40,78 @@ spec:
                     - k8s/values/dev/values_prd.yaml
           - list:
               elements:
-                # chartRevision lets prod pin a chart tag while UAT tracks main.
-                - { env: uat, chartRevision: main }
-                - { env: prd, chartRevision: main }
+                - { env: uat, chartsRevision: "${CHARTS_REVISION_UAT}" }
+                - { env: prd, chartsRevision: "${CHARTS_REVISION_PRD}" }
+  template:
+    metadata:
+      name: "{{ .repository }}-{{ .env }}-tenant"
+      labels:
+        app-factory/app-id: "{{ .repository }}"
+        app-factory/env: "{{ .env }}"
+        app-factory/part: tenant
+    spec:
+      project: tenants
+      source:
+        repoURL: http://gitea.localtest.me:30080/platform/charts.git
+        targetRevision: "{{ .chartsRevision }}"
+        path: tenant
+        helm:
+          releaseName: tenant
+          valueFiles:
+            - env/{{ .env }}.yaml
+          parameters:
+            - { name: app.id, value: "{{ .repository }}" }
+            - { name: app.env, value: "{{ .env }}" }
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ .repository }}-{{ .env }}"
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    applicationsSync: create-update
+    preserveResourcesOnDeletion: true
+  generators:
+    - matrix:
+        generators:
+          - scmProvider:
+              cloneProtocol: https
+              requeueAfterSeconds: 300
+              gitea:
+                owner: apps
+                api: http://gitea.localtest.me:30080
+                tokenRef: { secretName: gitea-scm, key: token }
+              filters:
+                - repositoryMatch: ^app-
+                  branchMatch: ^main$
+                  pathsExist:
+                    - k8s/values/dev/values_uat.yaml
+                    - k8s/values/dev/values_prd.yaml
+          - list:
+              elements:
+                - { env: uat, chartsRevision: "${CHARTS_REVISION_UAT}" }
+                - { env: prd, chartsRevision: "${CHARTS_REVISION_PRD}" }
   template:
     metadata:
       name: "{{ .repository }}-{{ .env }}"
       labels:
         app-factory/app-id: "{{ .repository }}"
         app-factory/env: "{{ .env }}"
+        app-factory/part: app
     spec:
       project: apps
       sources:
-        - repoURL: http://gitea.localtest.me:30080/platform/app-chart.git
-          targetRevision: "{{ .chartRevision }}"
-          path: .
+        - repoURL: http://gitea.localtest.me:30080/platform/charts.git
+          targetRevision: "{{ .chartsRevision }}"
+          path: app
           helm:
             releaseName: app
             valueFiles:
@@ -60,8 +124,9 @@ spec:
         namespace: "{{ .repository }}-{{ .env }}"
       syncPolicy:
         automated: { prune: true, selfHeal: true }
-        syncOptions: [CreateNamespace=true]
-        managedNamespaceMetadata:
-          labels:
-            app-factory/app-id: "{{ .repository }}"
-            app-factory/env: "{{ .env }}"
+        # The app does not create its namespace: the tenant Application does. Until
+        # the namespace exists the app's sync fails and is retried, so an app can
+        # never run in a namespace that has no baseline.
+        retry:
+          limit: 10
+          backoff: { duration: 5s, factor: 2, maxDuration: 1m }

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: app
+description: Deploys one App Factory app into one environment.
+type: application
+version: 0.2.0

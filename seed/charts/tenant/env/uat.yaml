@@ -1,0 +1,3 @@
+# UAT: the team can change things by hand to debug.
+team:
+  role: edit

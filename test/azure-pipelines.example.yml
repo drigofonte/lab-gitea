@@ -1,0 +1,52 @@
+# EXAMPLE ONLY. This file has not been run: the lab has no Azure DevOps. It shows how
+# test/e2e.sh is meant to be called from an ADO pipeline. See docs/08-e2e-in-ado.md.
+#
+# The agent must be able to reach three things over the network: the app-factory API,
+# Gitea, and the Kubernetes API of the cluster the apps are deployed to. Microsoft-hosted
+# agents cannot reach in-cluster services, so this needs a self-hosted agent pool.
+
+trigger: none   # run on demand, on a schedule, or after a platform deployment
+
+pool:
+  name: platform-self-hosted          # an agent pool with line of sight to the cluster
+
+variables:
+  - group: app-factory-e2e            # holds E2E_GITEA_TOKEN as a secret variable
+  - name: APP_FACTORY_URL
+    value: https://app-factory.example.com
+  - name: GITEA_URL
+    value: https://gitea.example.com
+  - name: GITEA_USER
+    value: e2e-bot
+
+steps:
+  # Gives kubectl a context for the cluster. The service connection's account needs
+  # the access listed at the top of test/e2e.sh.
+  - task: Kubernetes@1
+    displayName: Log in to the cluster
+    inputs:
+      connectionType: Kubernetes Service Connection
+      kubernetesServiceEndpoint: app-factory-cluster
+      command: login
+
+  - bash: test/e2e.sh
+    displayName: App Factory end-to-end test
+    timeoutInMinutes: 30
+    env:
+      GITEA_TOKEN: $(E2E_GITEA_TOKEN)             # secrets must be mapped explicitly
+      E2E_JUNIT: $(Agent.TempDirectory)/e2e-junit.xml
+      # With routes in place, read apps over HTTP instead of `kubectl exec`:
+      # APP_URL_TEMPLATE: https://{id}-{env}.apps.example.com
+      # On a busy shared cluster, do not fail on the "within seconds" limits:
+      # E2E_LATENCY: "0"
+      # If the pipeline's account may not write Argo CD Applications:
+      # E2E_PRIVILEGED: "0"
+
+  - task: PublishTestResults@2
+    displayName: Publish results
+    condition: always()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: $(Agent.TempDirectory)/e2e-junit.xml
+      testRunTitle: App Factory end-to-end
+      failTaskOnFailedTests: true

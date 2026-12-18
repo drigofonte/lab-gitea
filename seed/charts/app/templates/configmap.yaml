@@ -9,3 +9,5 @@ data:
   displayName: {{ .Values.app.displayName | quote }}
   env: {{ required "app.env is required" .Values.app.env | quote }}
   imageTag: {{ .Values.image.newTag | quote }}
+  imageDigest: {{ .Values.image.digest | quote }}
+  chartVersion: {{ .Chart.Version | quote }}

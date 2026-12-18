@@ -1,5 +1,10 @@
-# The only project app Applications may use. It is what stops an app repo from
-# deploying anywhere but its own app-* namespaces.
+# Two projects, so that what an app may deploy and what the platform deploys around
+# it are separate permissions.
+#
+# apps:    the app itself. Only into app-* namespaces, only from the app chart plus the
+#          app's own repo, and never the kinds that make up the namespace baseline.
+# tenants: the namespace and its baseline (quota, limits, network policy, team access).
+#          Only from the platform's charts repo.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -9,9 +14,35 @@ spec:
   description: App Factory apps
   sourceRepos:
     - http://gitea.localtest.me:30080/apps/*
-    - http://gitea.localtest.me:30080/platform/app-chart.git
+    - http://gitea.localtest.me:30080/platform/charts.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: app-*
+  # No cluster-scoped resources at all: not even its own namespace.
+  clusterResourceWhitelist: []
+  namespaceResourceBlacklist:
+    - { group: "", kind: ResourceQuota }
+    - { group: "", kind: LimitRange }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: rbac.authorization.k8s.io, kind: Role }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: tenants
+  namespace: argocd
+spec:
+  description: Namespaces of App Factory apps and their baseline
+  sourceRepos:
+    - http://gitea.localtest.me:30080/platform/charts.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: app-*
   clusterResourceWhitelist:
     - { group: "", kind: Namespace }
+  namespaceResourceWhitelist:
+    - { group: "", kind: ResourceQuota }
+    - { group: "", kind: LimitRange }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }

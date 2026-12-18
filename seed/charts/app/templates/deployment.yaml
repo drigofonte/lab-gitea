@@ -28,6 +28,7 @@ spec:
             - { name: APP_DISPLAY_NAME, value: {{ .Values.app.displayName | quote }} }
             - { name: APP_ENV, value: {{ .Values.app.env | quote }} }
             - { name: IMAGE_TAG, value: {{ .Values.image.newTag | quote }} }
+            - { name: IMAGE_DIGEST, value: {{ .Values.image.digest | quote }} }
           readinessProbe:
             httpGet: { path: /api/health, port: http }
             periodSeconds: 3

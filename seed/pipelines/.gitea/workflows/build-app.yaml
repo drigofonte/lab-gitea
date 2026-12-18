@@ -1,0 +1,128 @@
+# The one pipeline every App Factory app runs. App repos call it; they do not copy it.
+# A change here reaches every app on its next run.
+#
+# It builds the app's Dockerfile, pushes the image to the Gitea registry, and deploys
+# it to UAT by committing the image's tag and digest to
+# k8s/values/dev/values_uat.yaml in the app repo. Argo CD does the rest.
+#
+#   tag    = the last commit that changed anything outside k8s/ (first 12 characters)
+#   digest = the sha256 of the image that was pushed. Environments run the digest,
+#            so pushing over a tag later cannot change what is deployed.
+#
+# No Docker daemon and no privileged container: the build is rootless BuildKit, in the
+# job's own pod. All steps are plain shell, so nothing is fetched from github.com.
+name: build-app
+
+on:
+  workflow_call:
+    secrets:
+      REGISTRY_USER: { required: true }
+      REGISTRY_TOKEN: { required: true }
+
+jobs:
+  build:
+    runs-on: lab
+    permissions:
+      contents: write
+    env:
+      SERVER_URL: ${{ github.server_url }}
+      REPO: ${{ github.repository }}
+      JOB_TOKEN: ${{ github.token }}
+      REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+      VALUES_UAT: k8s/values/dev/values_uat.yaml
+    steps:
+      - name: Check out main with full history
+        run: |
+          host="${SERVER_URL#*://}"
+          # The workspace volume belongs to another user id than the job's.
+          git config --global --add safe.directory "$PWD"
+          git init --quiet --initial-branch=main .
+          git remote add origin "${SERVER_URL%%://*}://x-access-token:${JOB_TOKEN}@${host}/${REPO}.git"
+          git fetch --quiet origin main
+          git checkout --quiet -B main origin/main
+
+      - name: Work out the image tag
+        run: |
+          host="${SERVER_URL#*://}"
+          tag=$(git log -1 --format=%H -- . ':(exclude)k8s' | cut -c1-12)
+          {
+            echo "TAG=${tag}"
+            echo "REGISTRY=${host}"
+            echo "IMAGE=${host}/${REPO}"
+          } >> "$GITHUB_ENV"
+          if [ "$(yq '.image.newTag' "$VALUES_UAT")" = "$tag" ] && [ -n "$(yq '.image.digest // ""' "$VALUES_UAT")" ]; then
+            echo "UAT already runs ${tag}; nothing to build or deploy."
+            echo "UP_TO_DATE=true" >> "$GITHUB_ENV"
+          else
+            echo "Image: ${host}/${REPO}:${tag}"
+          fi
+
+      - name: Build and push
+        if: env.UP_TO_DATE != 'true'
+        run: |
+          mkdir -p "$HOME/.docker"
+          auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$REGISTRY" "$auth" > "$HOME/.docker/config.json"
+
+          # Layers are cached in the registry under the tag `buildcache`, because
+          # every job runs in a fresh pod with nothing on disk.
+          meta=$(mktemp)
+          cache="type=registry,ref=${IMAGE}:buildcache,registry.insecure=true"
+          buildctl-daemonless.sh build \
+            --frontend dockerfile.v0 \
+            --local context=. \
+            --local dockerfile=. \
+            --import-cache "$cache" \
+            --export-cache "$cache,mode=max,image-manifest=true,oci-mediatypes=true" \
+            --output "type=image,name=${IMAGE}:${TAG},push=true,registry.insecure=true" \
+            --metadata-file "$meta"
+
+          digest=$(jq -r '."containerimage.digest"' "$meta")
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "the build reported no image digest" >&2; exit 1 ;;
+          esac
+
+          # Gitea's registry keeps an image only while something names it. Pushing
+          # another image over the tag would delete this one, and the environments
+          # pinned to its digest could no longer pull it. So store the manifest under
+          # its own digest too: that name cannot be pushed over with other content.
+          scheme="${SERVER_URL%%://*}"
+          manifest=$(mktemp)
+          curl -sS --fail -u "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "${scheme}://${REGISTRY}/v2/${REPO}/manifests/${TAG}" -o "$manifest"
+          if [ "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" != "$digest" ]; then
+            echo "the registry's manifest for ${TAG} is not the image that was just built" >&2; exit 1
+          fi
+          curl -sS --fail -o /dev/null -u "${REGISTRY_USER}:${REGISTRY_TOKEN}" -X PUT \
+            -H "Content-Type: $(jq -r .mediaType "$manifest")" --data-binary @"$manifest" \
+            "${scheme}://${REGISTRY}/v2/${REPO}/manifests/${digest}"
+
+          echo "DIGEST=${digest}" >> "$GITHUB_ENV"
+          echo "Pushed ${IMAGE}:${TAG} (${digest})"
+
+      - name: Deploy to UAT
+        if: env.UP_TO_DATE != 'true'
+        run: |
+          git config user.name "pipeline"
+          git config user.email "pipeline@lab.local"
+          for attempt in 1 2 3; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            TAG="$TAG" DIGEST="$DIGEST" yq -i '.image.newTag = strenv(TAG) | .image.digest = strenv(DIGEST)' "$VALUES_UAT"
+            if git diff --quiet -- "$VALUES_UAT"; then
+              echo "UAT is already on ${TAG}; nothing to commit."
+              exit 0
+            fi
+            git commit --quiet -m "Deploy ${TAG} to uat [skip ci]" -m "Image: ${IMAGE}@${DIGEST}" -- "$VALUES_UAT"
+            if git push --quiet origin main; then
+              echo "UAT set to ${TAG} (${DIGEST})"
+              exit 0
+            fi
+            echo "push rejected (attempt ${attempt}); retrying on the new main"
+            sleep 2
+          done
+          echo "could not push the values change after 3 attempts" >&2
+          exit 1

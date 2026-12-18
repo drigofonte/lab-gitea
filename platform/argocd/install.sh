@@ -27,7 +27,8 @@ stringData:
   username: argocd-bot
   password: $(cat "$LAB/token-argocd-bot")
 YAML
-k apply -f project.yaml -f applicationset.yaml >/dev/null
+k apply -f project.yaml >/dev/null
+./apply-applicationsets.sh
 
 k -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' 2>/dev/null | base64 -d > "$LAB/argocd-admin-password" || true
 log "argo cd ready at http://localhost:30081 (admin / $(cat "$LAB/argocd-admin-password"))"

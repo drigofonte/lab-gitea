@@ -1,6 +1,19 @@
 import { readFile } from "node:fs/promises";
 import type { Config } from "./config.js";
 
+/** One source of an Argo CD Application, with the commit Argo CD last compared against. */
+export interface AppSource {
+  repoURL: string;
+  targetRevision: string;
+  /** Commit Argo CD last looked at for this source; empty if it has not synced yet. */
+  seenRevision: string;
+}
+export interface ArgoApp {
+  name: string;
+  appId: string;
+  sources: AppSource[];
+}
+
 export interface ArgoStatus {
   sync: string;
   health: string;
@@ -8,8 +21,8 @@ export interface ArgoStatus {
 }
 
 /**
- * The two things app-factory does with the Kubernetes API: read Argo CD Application
- * status, and ask the ApplicationSet controller to scan Gitea now.
+ * What app-factory does with the Kubernetes API: read Argo CD Applications, and nudge
+ * Argo CD (scan Gitea for repos now, look at this Application's git sources now).
  * The cluster CA is trusted through NODE_EXTRA_CA_CERTS (set in the Deployment).
  */
 export class Kube {
@@ -44,15 +57,50 @@ export class Kube {
     };
   }
 
-  /** Makes the ApplicationSet controller re-run its generators (scan Gitea) immediately. */
-  async refreshApplicationSet(): Promise<void> {
-    if (!this.enabled) return;
+  /** Every Application that belongs to an App Factory app. */
+  async listApplications(): Promise<ArgoApp[]> {
+    if (!this.enabled) return [];
+    const res = await this.call(
+      "GET",
+      `/apis/argoproj.io/v1alpha1/namespaces/${this.cfg.argoNamespace}/applications?labelSelector=app-factory%2Fapp-id`,
+    );
+    if (!res.ok) throw new Error(`Kubernetes API ${res.status} listing Applications`);
+    const list = (await res.json()) as any;
+    return (list.items as any[]).map((app) => {
+      // A multi-source Application reports `revisions`, a single-source one `revision`.
+      const specs: any[] = app.spec.sources ?? [app.spec.source];
+      const seen: string[] = app.status?.sync?.revisions ?? [app.status?.sync?.revision ?? ""];
+      return {
+        name: app.metadata.name,
+        appId: app.metadata.labels["app-factory/app-id"],
+        sources: specs.map((s, i) => ({ repoURL: s.repoURL, targetRevision: s.targetRevision, seenRevision: seen[i] ?? "" })),
+      };
+    });
+  }
+
+  private async annotate(kind: "applications" | "applicationsets", name: string, annotations: Record<string, string>) {
     const res = await this.call(
       "PATCH",
-      `/apis/argoproj.io/v1alpha1/namespaces/${this.cfg.argoNamespace}/applicationsets/${this.cfg.applicationSet}`,
-      { metadata: { annotations: { "argocd.argoproj.io/application-set-refresh": "true" } } },
+      `/apis/argoproj.io/v1alpha1/namespaces/${this.cfg.argoNamespace}/${kind}/${name}`,
+      { metadata: { annotations } },
       "application/merge-patch+json",
     );
-    if (!res.ok) throw new Error(`Kubernetes API ${res.status} refreshing ApplicationSet: ${await res.text()}`);
+    if (!res.ok) throw new Error(`Kubernetes API ${res.status} patching ${kind}/${name}: ${await res.text()}`);
+  }
+
+  /** Makes Argo CD look at an Application's git sources again, now. */
+  async refreshApplication(name: string): Promise<void> {
+    if (!this.enabled) return;
+    await this.annotate("applications", name, { "argocd.argoproj.io/refresh": "normal" });
+  }
+
+  /** Makes the ApplicationSet controller scan Gitea for app repos again, now. */
+  async refreshApplicationSets(): Promise<void> {
+    if (!this.enabled) return;
+    await Promise.all(
+      this.cfg.applicationSets.map((name) =>
+        this.annotate("applicationsets", name, { "argocd.argoproj.io/application-set-refresh": "true" }),
+      ),
+    );
   }
 }

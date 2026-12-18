@@ -1,5 +1,0 @@
-apiVersion: v2
-name: app
-description: Shared platform chart. Every App Factory app is deployed with it, in every environment.
-type: application
-version: 0.1.0

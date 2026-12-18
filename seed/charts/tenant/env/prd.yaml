@@ -1,0 +1,8 @@
+# Prod: the team can look, not touch. More room than UAT.
+team:
+  role: view
+quota:
+  pods: "10"
+  requestsCpu: "2"
+  requestsMemory: 2Gi
+  limitsMemory: 4Gi

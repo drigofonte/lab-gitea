@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { APP_ID_PATTERN, isValidDisplayName, mintAppId } from "../src/ids.js";
 import { decidePromotion } from "../src/promote.js";
-import { readTag, writeTag } from "../src/values.js";
+import { readImage, writeImage } from "../src/values.js";
 import { createdRepoName, isValidSignature } from "../src/webhook.js";
 
 describe("mintAppId", () => {
@@ -31,33 +31,49 @@ describe("isValidDisplayName", () => {
 });
 
 describe("values file", () => {
-  const file = `# header comment\napp:\n  id: app-abc123\nimage:\n  repository: host/apps/app-abc123\n  newTag: ""\n`;
-  it("reads an empty tag as empty string", () => expect(readTag(file)).toBe(""));
-  it("writes the tag and keeps comments and other keys", () => {
-    const out = writeTag(file, "0123456789ab");
-    expect(readTag(out)).toBe("0123456789ab");
+  const file = `# header comment\napp:\n  id: app-abc123\nimage:\n  repository: host/apps/app-abc123\n  newTag: ""\n  digest: ""\n`;
+  const image = { tag: "0123456789ab", digest: "sha256:aaaa" };
+
+  it("reads an unset image as empty strings", () => expect(readImage(file)).toEqual({ tag: "", digest: "" }));
+  it("reads a file from before digests existed", () =>
+    expect(readImage('image:\n  newTag: "abc"\n')).toEqual({ tag: "abc", digest: "" }));
+  it("writes tag and digest and keeps comments and other keys", () => {
+    const out = writeImage(file, image);
+    expect(readImage(out)).toEqual(image);
     expect(out).toContain("# header comment");
     expect(out).toContain("repository: host/apps/app-abc123");
   });
   it("keeps an all-digit tag a string", () => {
-    const out = writeTag(file, "123456789012");
+    const out = writeImage(file, { tag: "123456789012", digest: "sha256:aaaa" });
     expect(out).toMatch(/newTag: "123456789012"/);
-    expect(readTag(out)).toBe("123456789012");
+    expect(readImage(out).tag).toBe("123456789012");
   });
-  it("refuses a file without an image section", () => expect(() => writeTag("app: {}\n", "x")).toThrow());
+  it("refuses a file without an image section", () => expect(() => writeImage("app: {}\n", image)).toThrow());
 });
 
 describe("decidePromotion", () => {
-  it("promotes the UAT tag when none is requested", () =>
-    expect(decidePromotion({ uatTag: "bbb", prdTag: "aaa" })).toEqual({ ok: true, tag: "bbb", from: "aaa" }));
-  it("promotes the requested tag even when UAT has moved on", () =>
-    expect(decidePromotion({ uatTag: "ccc", prdTag: "aaa", requestedTag: "bbb" })).toEqual({ ok: true, tag: "bbb", from: "aaa" }));
+  const img = (tag: string) => ({ tag, digest: tag ? `sha256:${tag}` : "" });
+
+  it("promotes UAT's image, digest included, when no tag is requested", () =>
+    expect(decidePromotion({ uat: img("bbb"), prd: img("aaa") })).toEqual({ ok: true, image: img("bbb"), from: img("aaa") }));
+  it("promotes UAT's image when the requested tag is the one UAT runs", () =>
+    expect(decidePromotion({ uat: img("bbb"), prd: img("aaa"), requestedTag: "bbb" })).toMatchObject({ ok: true, image: img("bbb") }));
+  it("promotes the image UAT ran earlier when an older tag is requested", () =>
+    expect(decidePromotion({ uat: img("ccc"), prd: img("aaa"), requestedTag: "bbb", fromHistory: img("bbb") })).toMatchObject({
+      ok: true,
+      image: img("bbb"),
+    }));
+  it("refuses a tag UAT never ran", () =>
+    expect(decidePromotion({ uat: img("ccc"), prd: img("aaa"), requestedTag: "zzz", fromHistory: null })).toMatchObject({
+      ok: false,
+      code: "never_in_uat",
+    }));
   it("refuses when UAT has nothing", () =>
-    expect(decidePromotion({ uatTag: "", prdTag: "" })).toMatchObject({ ok: false, code: "nothing_in_uat" }));
-  it("refuses when prod already has the tag", () =>
-    expect(decidePromotion({ uatTag: "bbb", prdTag: "bbb" })).toMatchObject({ ok: false, code: "already_in_prd" }));
-  it("refuses a requested tag prod already has", () =>
-    expect(decidePromotion({ uatTag: "ccc", prdTag: "bbb", requestedTag: "bbb" })).toMatchObject({ ok: false, code: "already_in_prd" }));
+    expect(decidePromotion({ uat: img(""), prd: img("") })).toMatchObject({ ok: false, code: "nothing_in_uat" }));
+  it("refuses when prod already runs that image", () =>
+    expect(decidePromotion({ uat: img("bbb"), prd: img("bbb") })).toMatchObject({ ok: false, code: "already_in_prd" }));
+  it("promotes when prod has the same tag but another digest", () =>
+    expect(decidePromotion({ uat: img("bbb"), prd: { tag: "bbb", digest: "sha256:other" } })).toMatchObject({ ok: true }));
 });
 
 describe("webhook", () => {

@@ -5,16 +5,16 @@ metadata:
   name: app-factory
   namespace: services
 ---
-# In namespace argocd: read Application status, and patch the one ApplicationSet
-# (to ask for an immediate scan of Gitea). Nothing else.
+# In namespace argocd: read Applications and ask Argo CD to refresh one (an
+# annotation), and ask the two ApplicationSets to scan Gitea (an annotation).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: app-factory
   namespace: argocd
 rules:
-  - { apiGroups: [argoproj.io], resources: [applications], verbs: [get, list] }
-  - { apiGroups: [argoproj.io], resources: [applicationsets], resourceNames: [apps], verbs: [get, patch] }
+  - { apiGroups: [argoproj.io], resources: [applications], verbs: [get, list, patch] }
+  - { apiGroups: [argoproj.io], resources: [applicationsets], resourceNames: [apps, tenants], verbs: [get, patch] }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

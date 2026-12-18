@@ -1,0 +1,5 @@
+apiVersion: v2
+name: tenant
+description: The namespace of one App Factory app environment and its baseline.
+type: application
+version: 0.2.0

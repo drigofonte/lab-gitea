@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: baseline
+spec:
+  hard:
+    pods: {{ .Values.quota.pods | quote }}
+    requests.cpu: {{ .Values.quota.requestsCpu | quote }}
+    requests.memory: {{ .Values.quota.requestsMemory | quote }}
+    limits.memory: {{ .Values.quota.limitsMemory | quote }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: baseline
+spec:
+  limits:
+    - type: Container
+      defaultRequest: {{- toYaml .Values.containerDefaults.requests | nindent 8 }}
+      default: {{- toYaml .Values.containerDefaults.limits | nindent 8 }}

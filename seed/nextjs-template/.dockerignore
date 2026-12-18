@@ -3,5 +3,4 @@ node_modules
 .git
 .gitea
 k8s
-ci
 README.md
